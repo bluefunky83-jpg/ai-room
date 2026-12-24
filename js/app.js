@@ -4,12 +4,13 @@ import {
   AI_ORDER, AI_INFO, GEMINI_MODELS, HASA_MODELS, EXAONE_MODELS, FONT_SCALES,
   QUICK_ROOM_SUGGESTIONS, QUICK_PROMPTS,
   loadSettings, saveSettings, loadRooms, saveRooms, loadMessages, saveMessages, loadActive, saveActive,
+  loadGlobalPrompt, saveGlobalPrompt,
   uid, newRoom, fmtTime, fmtDateTime, fmtDay, fmtShort, fileStamp, safeFileName,
   buildTranscriptMd, latestSummary, buildSummaryMd, escapeHtml, renderMarkdown, downloadText
 } from './store.js';
 
 import {
-  availability, hasProxy, buildSystemPrompt, buildHistory, buildSummaryInput, SECRETARY_SYSTEM,
+  availability, hasProxy, buildSystemPrompt, buildSummarySystemPrompt, buildHistory, buildSummaryInput,
   callAI, describeError, pingProxy, pullRooms, pushRooms, saveMdToDrive
 } from './api.js';
 
@@ -22,6 +23,7 @@ const ICON = {
 
 const state = {
   settings: loadSettings(),
+  globalPrompt: loadGlobalPrompt(),
   rooms: loadRooms(),
   messages: loadMessages(),
   activeRoomId: loadActive(),
@@ -459,7 +461,7 @@ async function handleSend() {
       const res = await callAI({
         provider: ai,
         settings: state.settings,
-        system: buildSystemPrompt(room, ai),
+        system: buildSystemPrompt(room, ai, state.globalPrompt),
         messages: history
       });
       state.pending = [];
@@ -502,7 +504,7 @@ async function runSummary() {
     const res = await callAI({
       provider,
       settings: state.settings,
-      system: SECRETARY_SYSTEM,
+      system: buildSummarySystemPrompt(room, state.globalPrompt),
       messages: [{ role: 'user', content: '아래 AI 단톡방 대화를 정해진 형식으로 요약해 주세요.\n\n' + buildSummaryInput(msgs) }]
     });
     state.pending = [];
@@ -712,6 +714,7 @@ function refreshKeyDots() {
 
 function openSettings() {
   const s = state.settings;
+  $('#setGlobalPrompt').value = state.globalPrompt || '';
   $('#setGeminiKey').value = s.keys.gemini || '';
   $('#setHasaKey').value = s.keys.hasa || '';
   $('#setExaoneKey').value = s.keys.exaone || '';
@@ -754,6 +757,7 @@ function saveSettingsFromModal() {
     proxyUrl
   };
   const proxyChanged = next.proxyUrl !== state.settings.proxyUrl;
+  state.globalPrompt = saveGlobalPrompt($('#setGlobalPrompt').value);
   state.settings = next;
   saveSettings(next);
   closeModal('settingsModal');

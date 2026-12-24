@@ -65,6 +65,23 @@ const KEY = {
   active: 'airoom.active.v1'
 };
 
+/* 모든 방 공통 지침(전역 시스템 프롬프트) — 이 브라우저에만 저장. 코드·저장소에 넣지 않는다. */
+export const GLOBAL_PROMPT_KEY = 'ai_room_global_prompt';
+export const GLOBAL_PROMPT_MAX = 4000;
+
+export function loadGlobalPrompt() {
+  try { return String(localStorage.getItem(GLOBAL_PROMPT_KEY) || ''); } catch (_) { return ''; }
+}
+
+export function saveGlobalPrompt(text) {
+  const v = String(text == null ? '' : text).trim().slice(0, GLOBAL_PROMPT_MAX);
+  try {
+    if (v) localStorage.setItem(GLOBAL_PROMPT_KEY, v);
+    else localStorage.removeItem(GLOBAL_PROMPT_KEY);
+  } catch (_) {}
+  return v;
+}
+
 export function defaultSettings() {
   return {
     fontScale: 100,

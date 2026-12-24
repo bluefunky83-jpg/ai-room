@@ -32,25 +32,37 @@ export function availability(provider, settings) {
 
 /* ---------------------------------------------------------------- 프롬프트 */
 
-export function buildSystemPrompt(room, target) {
+/**
+ * 시스템 프롬프트 결합 규칙
+ * [모든 방 공통 지침](있을 때) → [방별 시스템 프롬프트](있을 때) → [기본 역할 설명]
+ */
+export function combineSystemPrompt({ globalPrompt, roomPrompt, base }) {
+  const parts = [];
+  const g = String(globalPrompt == null ? '' : globalPrompt).trim();
+  const r = String(roomPrompt == null ? '' : roomPrompt).trim();
+  const b = String(base == null ? '' : base).trim();
+  if (g) parts.push(`[모든 방 공통 지침]\n${g}`);
+  if (r) parts.push(`[방별 시스템 프롬프트]\n${r}`);
+  if (b) parts.push(`[기본 역할 설명]\n${b}`);
+  return parts.join('\n\n');
+}
+
+export function buildSystemPrompt(room, target, globalPrompt) {
   const me = AI_INFO[target];
   const others = AI_ORDER.filter((id) => id !== target)
     .map((id) => `${AI_INFO[id].name}(${AI_INFO[id].roleName})`)
     .join(', ');
-  const lines = [
+  const base = [
     `너는 한국어 AI 단톡방에 참여한 "${me.name}"이다. 역할: ${me.roleName} — ${me.roleDesc}`,
     `같은 방에는 사용자와 다른 AI들(${others})이 있다.`,
-    `방 이름: ${room.name}`
-  ];
-  if (room.topic && room.topic.trim()) lines.push(`방 주제·지시: ${room.topic.trim()}`);
-  lines.push(
+    `방 이름: ${room && room.name ? room.name : '방'}`,
     '규칙:',
     '- 한국어로, 단톡방 대화처럼 자연스럽고 군더더기 없이 답한다. 보통 3~8문장, 필요할 때만 길게 쓴다.',
     '- 앞선 발언을 읽고 이어받거나 반박하거나 보완한다. 다른 AI의 이름을 불러도 좋다.',
     '- 자신의 이름을 머리말로 달지 않는다. 인사말과 서론은 짧게.',
     '- 마크다운(목록, **굵게**, `코드`)을 간단히 써도 된다.'
-  );
-  return lines.join('\n');
+  ].join('\n');
+  return combineSystemPrompt({ globalPrompt, roomPrompt: room && room.topic, base });
 }
 
 /** 대화 기록 → [{role:'user'|'assistant', content}] (중복 역할 합치기 · 오래된 것부터 잘라내기) */
@@ -118,6 +130,11 @@ export const SECRETARY_SYSTEM = [
   '- [ ] 실행할 일 (없으면 "- 없음")',
   '규칙: 대화에 없는 내용은 지어내지 않는다. 간결하게 쓴다.'
 ].join('\n');
+
+/** 핵심 요약 시스템 프롬프트 — 공통 지침 → 방별 프롬프트 → 서기 기본 역할 순서 */
+export function buildSummarySystemPrompt(room, globalPrompt) {
+  return combineSystemPrompt({ globalPrompt, roomPrompt: room && room.topic, base: SECRETARY_SYSTEM });
+}
 
 /* ---------------------------------------------------------------- 프록시 공통 */
 
