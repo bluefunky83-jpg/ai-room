@@ -5,6 +5,7 @@ import {
   QUICK_ROOM_SUGGESTIONS, QUICK_PROMPTS,
   loadSettings, saveSettings, loadRooms, saveRooms, loadMessages, saveMessages, loadActive, saveActive,
   loadGlobalPrompt, saveGlobalPrompt,
+  ATTACH_MAX_CHARS, DEFAULT_ATTACH_PROMPT, fmtChars, toSyncMessage, unwireMessage,
   uid, newRoom, fmtTime, fmtDateTime, fmtDay, fmtShort, fileStamp, safeFileName,
   buildTranscriptMd, latestSummary, buildSummaryMd, escapeHtml, renderMarkdown, downloadText
 } from './store.js';
@@ -18,8 +19,13 @@ const ICON = {
   copy: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><rect x="9" y="9" width="11" height="11"/><path d="M5 15V4h11"/></svg>',
   trash: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/></svg>',
   pencil: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M4 20h4L19 9l-4-4L4 16z"/><path d="M13.5 6.5l4 4"/></svg>',
-  check: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M5 12l5 5 9-10"/></svg>'
+  check: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M5 12l5 5 9-10"/></svg>',
+  clip: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M20 11.5l-7.8 7.8a4.6 4.6 0 0 1-6.5-6.5l8-8a3 3 0 0 1 4.2 4.2l-7.8 7.8a1.5 1.5 0 0 1-2.1-2.1l7.1-7.1"/></svg>',
+  close: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>'
 };
+
+const MAX_FILE_BYTES = 5 * 1024 * 1024;
+const ATTACH_PREVIEW_CHARS = 700;
 
 const state = {
   settings: loadSettings(),
@@ -28,6 +34,7 @@ const state = {
   messages: loadMessages(),
   activeRoomId: loadActive(),
   busy: false,
+  attachment: null,
   pending: [],
   editingRoomId: null,
   confirmRoomId: null,
@@ -120,6 +127,7 @@ function renderAll(forceScroll) {
   renderAiChips();
   renderMessages(!!forceScroll);
   renderRoomListModal();
+  renderAttachBar();
   updateComposerState();
   updateSyncBadge();
   updateSideFoot();
@@ -190,13 +198,28 @@ function renderAiChips() {
   wrap.appendChild(badge);
 }
 
+function attachBadgeHtml(file) {
+  if (!file) return '';
+  const bits = [`${file.name || '첨부'} · ${fmtChars(file.chars)}자`];
+  if (file.truncated) bits.push(`앞 ${fmtChars(ATTACH_MAX_CHARS)}자만 전달`);
+  if (file.syncCut) bits.push('동기화된 일부');
+  const label = `[첨부: ${bits.join(' · ')}]`;
+  const src = String(file.text == null ? '' : file.text);
+  const preview = src.length > ATTACH_PREVIEW_CHARS
+    ? src.slice(0, ATTACH_PREVIEW_CHARS) + `\n… (앞 ${fmtChars(ATTACH_PREVIEW_CHARS)}자 미리보기 · 파일 본문 ${fmtChars(src.length)}자)`
+    : src;
+  return `<details class="attach-box"><summary class="attach-badge">${escapeHtml(label)}</summary>`
+    + `<pre class="attach-preview">${escapeHtml(preview)}</pre></details>`;
+}
+
 function messageNode(m) {
   const el = document.createElement('div');
   el.dataset.id = m.id || '';
   if (m.role === 'user') {
     el.className = 'msg msg-user';
     el.innerHTML = `<div class="msg-head"><span class="msg-who">나</span><span class="msg-time">${fmtTime(m.ts)}</span></div>`
-      + `<div class="msg-body">${escapeHtml(m.text).replace(/\n/g, '<br>')}</div>`;
+      + (String(m.text || '').trim() ? `<div class="msg-body">${escapeHtml(m.text).replace(/\n/g, '<br>')}</div>` : '')
+      + attachBadgeHtml(m.file);
   } else if (m.role === 'ai' || m.role === 'summary') {
     const info = AI_INFO[m.ai] || { name: m.ai || 'AI', roleName: '' };
     el.className = 'msg ' + (m.role === 'summary' ? 'msg-summary' : 'msg-ai' + (m.ai ? ' ai-' + m.ai : ''));
@@ -341,9 +364,93 @@ function renderRoomListModal() {
 function updateComposerState() {
   const input = $('#input');
   const send = $('#sendBtn');
-  if (send) send.disabled = state.busy || !input.value.trim();
+  if (send) send.disabled = state.busy || (!input.value.trim() && !state.attachment);
   const sum = $('#summaryBtn');
   if (sum) sum.disabled = state.busy;
+}
+
+/* ---------------------------------------------------------------- 첨부 파일 */
+
+function attachChipLabel(a) {
+  if (!a) return '';
+  let s = `${a.name} · ${fmtChars(a.chars)}자`;
+  if (a.truncated) s += ` (앞 ${fmtChars(a.text.length)}자만)`;
+  return s;
+}
+
+function renderAttachBar() {
+  const bar = $('#attachBar');
+  const textEl = $('#attachChipText');
+  if (!bar || !textEl) return;
+  const a = state.attachment;
+  if (!a) { bar.hidden = true; textEl.textContent = ''; return; }
+  bar.hidden = false;
+  textEl.textContent = attachChipLabel(a);
+  const del = $('#attachRemove');
+  if (del) del.title = `‘${a.name}’ 첨부 제거`;
+}
+
+function clearAttachment() {
+  state.attachment = null;
+  renderAttachBar();
+  updateComposerState();
+}
+
+function readFileBuffer(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result);
+    reader.onerror = () => reject(reader.error || new Error('파일을 읽지 못했어요'));
+    reader.readAsArrayBuffer(file);
+  });
+}
+
+/** UTF-8(엄격)으로 먼저 읽고, 실패하면 EUC-KR(CP949)로 복원한다 */
+function decodeBuffer(buf) {
+  try {
+    return { text: new TextDecoder('utf-8', { fatal: true }).decode(buf), encoding: 'utf-8' };
+  } catch (_) {
+    return { text: new TextDecoder('euc-kr').decode(buf), encoding: 'euc-kr' };
+  }
+}
+
+function shortLabel(name, max) {
+  const s = String(name || '');
+  const lim = max || 24;
+  return s.length > lim ? s.slice(0, lim) + '…' : s;
+}
+
+async function handleFilePicked(file) {
+  if (!file) return;
+  if (file.size > MAX_FILE_BYTES) { toast('파일이 너무 커요 (최대 5MB).', true); return; }
+  try {
+    const buf = await readFileBuffer(file);
+    const decoded = decodeBuffer(buf);
+    let text = String(decoded.text || '').replace(/^\uFEFF/, '');
+    if (!text.trim()) { toast('빈 파일이에요. 글자가 들어 있는 텍스트 파일을 골라 주세요.', true); return; }
+    const originalChars = text.length;
+    const truncated = originalChars > ATTACH_MAX_CHARS;
+    if (truncated) {
+      text = text.slice(0, ATTACH_MAX_CHARS);
+      toast(`‘${shortLabel(file.name)}’ 파일이 커서 앞 ${fmtChars(ATTACH_MAX_CHARS)}자만 붙였어요 (원본 ${fmtChars(originalChars)}자).`);
+    } else {
+      toast(`‘${shortLabel(file.name)}’ 첨부 · ${fmtChars(originalChars)}자`);
+    }
+    state.attachment = {
+      name: file.name || '첨부',
+      chars: originalChars,
+      originalChars,
+      text,
+      truncated,
+      encoding: decoded.encoding
+    };
+    renderAttachBar();
+    updateComposerState();
+    const input = $('#input');
+    if (input) input.focus();
+  } catch (err) {
+    toast('파일을 읽지 못했어요.', true);
+  }
 }
 
 function setStatus(text) {
@@ -426,16 +533,30 @@ function parseMentions(text) {
 async function handleSend() {
   if (state.busy) return;
   const input = $('#input');
-  const text = input.value.trim();
-  if (!text) return;
+  const typed = input.value.trim();
+  const att = state.attachment;
+  if (!typed && !att) return;
   const room = activeRoom();
   if (!room) return;
 
+  const text = typed || DEFAULT_ATTACH_PROMPT;
   input.value = '';
+  state.attachment = null;
+  renderAttachBar();
   autoGrow();
   updateComposerState();
 
-  addMessage(room.id, { role: 'user', text });
+  const userMsg = { role: 'user', text };
+  if (att) {
+    userMsg.file = {
+      name: att.name,
+      chars: att.chars,
+      originalChars: att.originalChars,
+      text: att.text,
+      truncated: !!att.truncated
+    };
+  }
+  addMessage(room.id, userMsg);
   renderMessages(true);
 
   const mentioned = parseMentions(text);
@@ -609,7 +730,7 @@ async function syncNow() {
       const payload = dirty.map((r) => ({
         id: r.id, name: r.name, topic: r.topic, participants: r.participants || {},
         createdAt: r.createdAt, updatedAt: r.updatedAt, deleted: !!r.deleted,
-        messages: state.messages[r.id] || []
+        messages: (state.messages[r.id] || []).map(toSyncMessage)
       }));
       await pushRooms(url, payload);
       dirty.forEach((r) => { r.dirty = false; });
@@ -638,7 +759,9 @@ function mergeRemote(remoteRooms) {
   for (const rr of remoteRooms || []) {
     if (!rr || !rr.id) continue;
     const local = state.rooms.find((r) => r.id === rr.id);
-    const rMsgs = Array.isArray(rr.messages) ? rr.messages.slice().sort((a, b) => (a.ts || 0) - (b.ts || 0)) : [];
+    const rMsgs = Array.isArray(rr.messages)
+      ? rr.messages.slice().sort((a, b) => (a.ts || 0) - (b.ts || 0)).map(unwireMessage)
+      : [];
     if (!local) {
       state.rooms.push({
         id: rr.id,
@@ -1012,6 +1135,15 @@ function bindEvents() {
       autoGrow();
       updateComposerState();
     }
+  });
+
+  // 첨부 파일
+  $('#attachBtn').addEventListener('click', () => $('#fileInput').click());
+  $('#attachRemove').addEventListener('click', () => { clearAttachment(); $('#input').focus(); });
+  $('#fileInput').addEventListener('change', (e) => {
+    const f = e.target.files && e.target.files[0];
+    e.target.value = '';
+    if (f) handleFilePicked(f);
   });
 
   // 입력

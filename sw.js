@@ -1,5 +1,5 @@
 /* AI 단톡방 서비스 워커 — 앱 셸 캐시. 새 버전은 CACHE 이름을 올리면 갱신된다. */
-const CACHE = 'ai-room-v1.1.0';
+const CACHE = 'ai-room-v1.2.0';
 const ASSETS = [
   './',
   './index.html',

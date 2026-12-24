@@ -79,7 +79,22 @@
 
     <footer class="composer">
       <div class="statusline" id="statusLine" hidden><span class="spin" aria-hidden="true"></span><span id="statusText"></span></div>
+      <div class="attachbar" id="attachBar" hidden>
+        <span class="attach-chip">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M20 11.5l-7.8 7.8a4.6 4.6 0 0 1-6.5-6.5l8-8a3 3 0 0 1 4.2 4.2l-7.8 7.8a1.5 1.5 0 0 1-2.1-2.1l7.1-7.1"/></svg>
+          <span class="attach-chip-text" id="attachChipText"></span>
+          <button type="button" class="attach-remove" id="attachRemove" aria-label="첨부 제거" title="첨부 제거">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
+          </button>
+        </span>
+      </div>
       <div class="composer-inner">
+        <button type="button" class="attach-btn" id="attachBtn" aria-label="파일 첨부" title="텍스트 파일 첨부">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+            <path d="M20 11.5l-7.8 7.8a4.6 4.6 0 0 1-6.5-6.5l8-8a3 3 0 0 1 4.2 4.2l-7.8 7.8a1.5 1.5 0 0 1-2.1-2.1l7.1-7.1"/>
+          </svg>
+        </button>
+        <input type="file" id="fileInput" accept=".txt,.md,.csv,.json,.log,.html,.css,.js,.ts,.py,text/*" hidden>
         <textarea id="input" rows="1" placeholder="주제나 메시지를 보내세요" enterkeyhint="send" autocomplete="off"></textarea>
         <button type="button" class="send-btn" id="sendBtn" aria-label="보내기" title="보내기 (Enter)">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
@@ -87,7 +102,7 @@
           </svg>
         </button>
       </div>
-      <div class="hint">@제미나이 · @HASA · @엑사원 부르면 그 AI만 · Shift+Enter 줄바꿈</div>
+      <div class="hint">@제미나이 · @HASA · @엑사원 부르면 그 AI만 · Shift+Enter 줄바꿈 · 왼쪽 클립으로 텍스트 파일 첨부</div>
     </footer>
   </div>
 </div>

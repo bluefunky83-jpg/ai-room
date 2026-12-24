@@ -1,6 +1,6 @@
 /* AI 단톡방 — AI 호출(직통 · Apps Script 프록시) · 동기화 · 드라이브 저장 */
 
-import { AI_INFO, AI_ORDER } from './store.js';
+import { AI_INFO, AI_ORDER, GEMINI_MODELS } from './store.js';
 
 export class AiError extends Error {
   constructor(code, message, status) {
@@ -70,21 +70,35 @@ export function buildHistory(room, messages) {
   const src = [];
   for (const m of messages || []) {
     if (!m) continue;
-    if (m.role === 'user') src.push({ role: 'user', content: String(m.text || '').trim() });
-    else if (m.role === 'ai') src.push({ role: 'assistant', content: `[${AI_INFO[m.ai]?.name || m.ai}] ${String(m.text || '').trim()}` });
+    if (m.role === 'user') {
+      let content = String(m.text || '').trim();
+      if (m.file && typeof m.file.text === 'string') {
+        const bits = [`${m.file.name || '첨부'} · ${Number(m.file.chars) || m.file.text.length}자`];
+        if (m.file.truncated) bits.push('앞부분만 전달');
+        if (m.file.syncCut) bits.push('동기화된 일부');
+        content += `\n\n[첨부 파일: ${bits.join(' · ')}]\n${m.file.text}`;
+      }
+      src.push({ role: 'user', content: content.trim(), hasFile: !!(m.file && typeof m.file.text === 'string') });
+    } else if (m.role === 'ai') src.push({ role: 'assistant', content: `[${AI_INFO[m.ai]?.name || m.ai}] ${String(m.text || '').trim()}` });
     else if (m.role === 'summary') src.push({ role: 'assistant', content: `[핵심 요약] ${String(m.text || '').trim()}` });
   }
   if (!src.length) return [];
 
-  // 뒤에서부터 잘라낸다
+  // 뒤에서부터 잘라낸다 — 가장 최근 사용자 메시지와 가장 최근 첨부 파일은 길어도 통째로 남긴다
+  const keepAttachIdx = src.reduce((acc, m, i) => (m.role === 'user' && m.hasFile ? i : acc), -1);
   const kept = [];
   let chars = 0;
+  let hasUser = false;
   for (let i = src.length - 1; i >= 0; i--) {
     const m = src[i];
     if (kept.length >= HISTORY_MAX_COUNT) break;
-    if (kept.length > 0 && chars + m.content.length > HISTORY_MAX_CHARS) break;
+    const mustKeep = i === keepAttachIdx;
+    const olderThanKeep = keepAttachIdx >= 0 ? i < keepAttachIdx : hasUser;
+    if (!mustKeep && kept.length > 0 && olderThanKeep && chars + m.content.length > HISTORY_MAX_CHARS) break;
     kept.unshift(m);
     chars += m.content.length;
+    if (m.role === 'user') hasUser = true;
+    if (mustKeep && chars > HISTORY_MAX_CHARS) break;
   }
 
   // 같은 역할 연속 합치기
@@ -107,13 +121,26 @@ export function buildHistory(room, messages) {
 
 export function buildSummaryInput(messages) {
   const lines = [];
+  const attachments = [];
   for (const m of messages || []) {
     if (!m) continue;
-    if (m.role === 'user') lines.push(`[사용자] ${String(m.text || '').trim()}`);
-    else if (m.role === 'ai') lines.push(`[${AI_INFO[m.ai]?.name || m.ai}] ${String(m.text || '').trim()}`);
+    if (m.role === 'user') {
+      lines.push(`[사용자] ${String(m.text || '').trim()}`);
+      if (m.file && typeof m.file.text === 'string') {
+        const bits = [`${m.file.name || '첨부'} · ${Number(m.file.chars) || m.file.text.length}자`];
+        if (m.file.truncated) bits.push('앞부분만 전달');
+        if (m.file.syncCut) bits.push('동기화된 일부');
+        attachments.push(`[첨부 파일: ${bits.join(' · ')}]\n${m.file.text}`);
+      }
+    } else if (m.role === 'ai') lines.push(`[${AI_INFO[m.ai]?.name || m.ai}] ${String(m.text || '').trim()}`);
   }
   let text = lines.join('\n\n');
   if (text.length > 16000) text = '…(앞부분 생략)…\n\n' + text.slice(text.length - 16000);
+  if (attachments.length) {
+    let att = attachments.join('\n\n');
+    if (att.length > 120000) att = att.slice(0, 120000) + '\n…(첨부 생략)';
+    text = `[이 대화에 첨부된 파일]\n${att}\n\n[대화]\n${text}`;
+  }
   return text;
 }
 
@@ -191,15 +218,79 @@ export async function saveMdToDrive(proxyUrl, name, content) {
 
 /* ---------------------------------------------------------------- AI 호출 */
 
+/* 제미나이 모델 폴백 — 과부하(503) · 한도(429) · 없는 모델(404) 등이면 아직 안 써 본 다음 후보로 재시도 */
+const GEMINI_FALLBACK_CODES = ['UPSTREAM_404', 'UPSTREAM_429', 'UPSTREAM_500', 'UPSTREAM_502', 'UPSTREAM_503', 'UPSTREAM_504'];
+const GEMINI_FALLBACK_STATUS = [404, 429, 500, 502, 503, 504];
+
+export function geminiModelCandidates(selected) {
+  const first = String(selected || '').trim() || AI_INFO.gemini.defaultModel;
+  const list = [first];
+  for (const m of GEMINI_MODELS) {
+    if (m && m.id && !list.includes(m.id)) list.push(m.id);
+  }
+  return list;
+}
+
+function shouldFallbackGemini(err) {
+  if (!err) return false;
+  const status = Number(err.status) || 0;
+  const code = String(err.code || '');
+  // 키 오류(401/403)는 다른 모델도 똑같이 거부하므로 즉시 안내한다
+  if (status === 401 || status === 403 || code === 'UPSTREAM_401' || code === 'UPSTREAM_403') return false;
+  if (GEMINI_FALLBACK_STATUS.includes(status)) return true;
+  return GEMINI_FALLBACK_CODES.includes(code);
+}
+
+async function callGeminiOnce({ model, settings, apiKey, system, messages }) {
+  if (hasProxy(settings)) {
+    const proxyUrl = String(settings.proxyUrl).trim();
+    const payload = {
+      action: 'proxy',
+      provider: 'gemini',
+      model,
+      apiKey,
+      system,
+      messages,
+      maxTokens: MAX_TOKENS.gemini,
+      temperature: TEMPERATURE.gemini
+    };
+    const data = await postProxy(proxyUrl, payload, 100000);
+    if (!data.ok) throw new AiError(data.error || 'PROXY_ERROR', data.message || '', data.status || 0);
+    const d = data.data || {};
+    if (!d.text) throw new AiError('EMPTY', '빈 응답이에요');
+    return { text: String(d.text), model: d.model || model, usage: d.usage || null };
+  }
+  if (!apiKey) throw new AiError('NO_KEY', '키가 없어요');
+  return callGeminiDirect({ apiKey, model, system, messages });
+}
+
 export async function callAI({ provider, settings, system, messages }) {
   const info = AI_INFO[provider];
   if (!info) throw new AiError('UNKNOWN_PROVIDER', '알 수 없는 AI: ' + provider);
 
-  const model = (settings.models && settings.models[provider]) || info.defaultModel;
+  const selected = (settings.models && settings.models[provider]) || info.defaultModel;
   const apiKey = String((settings.keys && settings.keys[provider]) || '').trim();
   const t0 = performance.now();
-  let out;
 
+  if (provider === 'gemini') {
+    const models = geminiModelCandidates(selected);
+    let lastErr = null;
+    for (let i = 0; i < models.length; i++) {
+      try {
+        const out = await callGeminiOnce({ model: models[i], settings, apiKey, system, messages });
+        if (i > 0) out.fallbackFrom = models[0];
+        out.ms = Math.round(performance.now() - t0);
+        return out;
+      } catch (err) {
+        lastErr = err;
+        if (!shouldFallbackGemini(err) || i === models.length - 1) throw err;
+      }
+    }
+    throw lastErr || new AiError('EMPTY', '빈 응답이에요');
+  }
+
+  const model = selected;
+  let out;
   if (hasProxy(settings)) {
     const proxyUrl = String(settings.proxyUrl).trim();
     const payload = {

@@ -69,6 +69,88 @@ const KEY = {
 export const GLOBAL_PROMPT_KEY = 'ai_room_global_prompt';
 export const GLOBAL_PROMPT_MAX = 4000;
 
+/* 첨부 파일 — 본문은 최대 120,000자까지 담고, 시트 동기화는 셀 50,000자 제한 아래 45,000자로 방어 */
+export const ATTACH_MAX_CHARS = 120000;
+export const ATTACH_SYNC_MAX_CHARS = 45000;
+export const ATTACH_MARKER = '\n[[ai-room:file]]';
+export const DEFAULT_ATTACH_PROMPT = '첨부 파일을 읽고 의견을 말해 줘.';
+
+export function fmtChars(n) {
+  return Number(n || 0).toLocaleString('ko-KR');
+}
+
+/**
+ * 메시지의 첨부 파일을 시트 동기화용 한 칸(text)에 실을 수 있게 직렬화한다.
+ * Code.gs를 다시 배포하지 않아도 되도록, 기존 text 열 안에 표지+헤더 JSON+원문을 이어 붙인다.
+ * Google Sheets 셀 한도(50,000자)를 넘지 않게 전체를 45,000자 이하로 맞추고,
+ * 넘치면 원문을 잘라 meta.cut = true로 표시한다.
+ */
+export function wireMessageText(m) {
+  const base = String((m && m.text) == null ? '' : m.text);
+  if (!m || !m.file || typeof m.file.text !== 'string') return base;
+  const f = m.file;
+  const meta = {
+    name: String(f.name || '첨부'),
+    chars: Number(f.chars) || f.text.length,
+    orig: Number(f.originalChars) || Number(f.chars) || f.text.length,
+    trunc: !!f.truncated,
+    cut: false
+  };
+  const build = (bodyText, baseText) => baseText + ATTACH_MARKER + JSON.stringify(meta) + '\n' + bodyText;
+  let baseText = base;
+  let bodyText = f.text;
+  let wire = build(bodyText, baseText);
+  if (wire.length > ATTACH_SYNC_MAX_CHARS) {
+    meta.cut = true;
+    if (baseText.length > 2000) baseText = baseText.slice(0, 2000);
+    const headLen = build('', baseText).length;
+    const room = Math.max(0, ATTACH_SYNC_MAX_CHARS - headLen);
+    if (bodyText.length > room) bodyText = bodyText.slice(0, room);
+    wire = build(bodyText, baseText);
+    if (wire.length > ATTACH_SYNC_MAX_CHARS) wire = wire.slice(0, ATTACH_SYNC_MAX_CHARS);
+  }
+  return wire;
+}
+
+/** 시트에서 받은 메시지 text에 첨부 표지가 있으면 { text, file }으로 되돌린다. */
+export function unwireMessage(m) {
+  if (!m || typeof m.text !== 'string') return m;
+  const idx = m.text.indexOf(ATTACH_MARKER);
+  if (idx < 0) return m;
+  const after = m.text.slice(idx + ATTACH_MARKER.length);
+  const nl = after.indexOf('\n');
+  if (nl < 0) return m;
+  let meta = null;
+  try { meta = JSON.parse(after.slice(0, nl)); } catch (_) { return m; }
+  if (!meta || typeof meta !== 'object' || !meta.name) return m;
+  const body = after.slice(nl + 1);
+  const chars = Number(meta.chars) || body.length;
+  return {
+    ...m,
+    text: m.text.slice(0, idx),
+    file: {
+      name: String(meta.name),
+      chars,
+      originalChars: Number(meta.orig) || chars,
+      text: body,
+      truncated: !!meta.trunc,
+      syncCut: !!meta.cut
+    }
+  };
+}
+
+/** push할 때 메시지를 시트 열에 맞게 정리한다(첨부는 text 안에 직렬화). */
+export function toSyncMessage(m) {
+  if (!m) return m;
+  return {
+    id: m.id,
+    role: m.role,
+    ai: m.ai || null,
+    text: wireMessageText(m),
+    ts: m.ts
+  };
+}
+
 export function loadGlobalPrompt() {
   try { return String(localStorage.getItem(GLOBAL_PROMPT_KEY) || ''); } catch (_) { return ''; }
 }
@@ -222,7 +304,14 @@ export function buildTranscriptMd(room, messages) {
     if (!m || m.role === 'note') continue;
     const t = fmtDateTime(m.ts);
     if (m.role === 'user') {
-      out.push('', `### 사용자 · ${t}`, '', String(m.text || '').trim());
+      let body = String(m.text || '').trim();
+      if (m.file) {
+        const bits = [`${m.file.name} · ${fmtChars(m.file.chars)}자`];
+        if (m.file.truncated) bits.push(`앞 ${fmtChars(ATTACH_MAX_CHARS)}자만 전달`);
+        if (m.file.syncCut) bits.push('동기화된 일부');
+        body += `\n\n[첨부: ${bits.join(' · ')}]\n\n\x60\x60\x60\n${String(m.file.text || '')}\n\x60\x60\x60`;
+      }
+      out.push('', `### 사용자 · ${t}`, '', body);
     } else if (m.role === 'ai') {
       out.push('', `### ${AI_INFO[m.ai]?.name || m.ai || 'AI'} · ${t}`, '', String(m.text || '').trim());
     } else if (m.role === 'summary') {
