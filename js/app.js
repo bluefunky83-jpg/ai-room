@@ -73,6 +73,55 @@ function registerSW() {
   });
 }
 
+/* ---------------------------------------------------------------- 새로고침 */
+
+function withTimeout(promise, ms) {
+  return new Promise((resolve) => {
+    let done = false;
+    const finish = (v) => { if (!done) { done = true; resolve(v); } };
+    setTimeout(() => finish(undefined), ms);
+    Promise.resolve(promise).then(finish, () => finish(undefined));
+  });
+}
+
+/* 새로고침 버튼: SW 업데이트 시도 → ai-room-* 정적 캐시 삭제 → 최신 버전으로 새로고침.
+   localStorage(ai_room_* · airoom.* · 공통 지침 · 방/대화)는 건드리지 않는다.
+   SW/CacheStorage 미지원 환경에서도 그대로 reload 된다. */
+async function refreshApp() {
+  const btn = $('#btnRefreshApp');
+  if (btn) { btn.disabled = true; btn.setAttribute('aria-busy', 'true'); }
+
+  try {
+    // 1) 등록된 서비스 워커가 있으면 업데이트 시도 (미지원/미등록이어도 조용히 넘어감)
+    try {
+      if ('serviceWorker' in navigator && navigator.serviceWorker) {
+        const sw = navigator.serviceWorker;
+        let regs = null;
+        if (typeof sw.getRegistrations === 'function') regs = await withTimeout(sw.getRegistrations(), 800);
+        if ((!regs || !regs.length) && typeof sw.getRegistration === 'function') {
+          const one = await withTimeout(sw.getRegistration(), 800);
+          if (one) regs = [one];
+        }
+        if (regs && regs.length) {
+          await Promise.all(regs.map((reg) => (reg && typeof reg.update === 'function' ? withTimeout(reg.update(), 2500) : null)));
+        }
+      }
+    } catch (_) {}
+
+    // 2) 이 앱의 정적 자산 캐시(ai-room-*)만 삭제 — 다른 캐시와 localStorage는 그대로 둔다
+    try {
+      if (typeof caches !== 'undefined' && caches && typeof caches.keys === 'function') {
+        const keys = await withTimeout(caches.keys(), 1500);
+        const mine = (Array.isArray(keys) ? keys : []).filter((k) => String(k).indexOf('ai-room-') === 0);
+        await Promise.all(mine.map((k) => (typeof caches.delete === 'function' ? withTimeout(caches.delete(k), 1500) : null)));
+      }
+    } catch (_) {}
+  } finally {
+    // 3) 최신 버전으로 즉시 다시 로드
+    window.location.reload();
+  }
+}
+
 /* ---------------------------------------------------------------- 방 상태 */
 
 function visibleRooms() {
@@ -1043,6 +1092,7 @@ function bindEvents() {
 
   // 상단 버튼
   $('#settingsBtn').addEventListener('click', openSettings);
+  $('#btnRefreshApp').addEventListener('click', refreshApp);
   $('#roomSelectBtn').addEventListener('click', () => { state.editingRoomId = null; state.confirmRoomId = null; renderRoomListModal(); openModal('roomsModal'); });
   $('#sideNewRoomBtn').addEventListener('click', () => { state.editingRoomId = null; state.confirmRoomId = null; renderRoomListModal(); openModal('roomsModal'); $('#newRoomName').focus(); });
   $('#summaryBtn').addEventListener('click', runSummary);

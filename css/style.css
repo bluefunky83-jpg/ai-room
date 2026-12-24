@@ -125,6 +125,14 @@ svg { display: block; }
 .icon-btn.danger { color: var(--danger); }
 .icon-btn.sm { padding: 0.12rem; }
 .icon-btn.sm svg { width: 0.95rem; height: 0.95rem; }
+.icon-btn:disabled { opacity: 0.5; cursor: default; }
+
+/* 좁은 폰(360px대) 130% 배율에서도 헤더 버튼 4종이 한 줄에 다 보이게 */
+@media (max-width: 400px) {
+  .topbar { padding: 0.5rem 0.45rem; gap: 0.28rem; }
+  .fs-btn { padding: 0.22rem 0.28rem; }
+  .icon-btn { padding: 0.26rem; }
+}
 
 /* ---------------------------------------------------------------- 방 바 */
 
