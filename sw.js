@@ -1,6 +1,6 @@
 /* AI 단톡방 서비스 워커 — 정적 자산 Network-First(오프라인일 때만 캐시 fallback).
    새 버전은 CACHE 이름을 올리면 대기 없이 바로 활성화된다(skipWaiting + clients.claim). */
-const CACHE = 'ai-room-v1.2.2';
+const CACHE = 'ai-room-v1.2.3';
 const ASSETS = [
   './',
   './index.html',

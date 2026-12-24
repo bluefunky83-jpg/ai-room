@@ -5,7 +5,7 @@ import {
   QUICK_ROOM_SUGGESTIONS, QUICK_PROMPTS,
   loadSettings, saveSettings, loadRooms, saveRooms, loadMessages, saveMessages, loadActive, saveActive,
   loadGlobalPrompt, saveGlobalPrompt,
-  ATTACH_MAX_CHARS, DEFAULT_ATTACH_PROMPT, fmtChars, toSyncMessage, unwireMessage,
+  ATTACH_MAX_CHARS, DEFAULT_ATTACH_PROMPT, fmtChars, toSyncMessage, unwireMessage, splitAttachmentText,
   uid, newRoom, fmtTime, fmtDateTime, fmtDay, fmtShort, fileStamp, safeFileName,
   buildTranscriptMd, latestSummary, buildSummaryMd, escapeHtml, renderMarkdown, downloadText
 } from './store.js';
@@ -33,7 +33,9 @@ const state = {
   rooms: loadRooms(),
   messages: loadMessages(),
   activeRoomId: loadActive(),
-  busy: false,
+  isRunning: false,
+  stopRequested: false,
+  abortController: null,
   attachment: null,
   pending: [],
   editingRoomId: null,
@@ -58,11 +60,11 @@ function init() {
   registerSW();
   if (hasProxy(state.settings)) syncNow();
   setInterval(() => {
-    if (document.visibilityState === 'visible' && hasProxy(state.settings) && !state.busy && !state.syncing) syncNow();
+    if (document.visibilityState === 'visible' && hasProxy(state.settings) && !state.isRunning && !state.syncing) syncNow();
   }, 20000);
   setInterval(updatePendingElapsed, 500);
   window.addEventListener('focus', () => {
-    if (hasProxy(state.settings) && !state.busy && !state.syncing) syncNow();
+    if (hasProxy(state.settings) && !state.isRunning && !state.syncing) syncNow();
   });
 }
 
@@ -250,6 +252,7 @@ function renderAiChips() {
 function attachBadgeHtml(file) {
   if (!file) return '';
   const bits = [`${file.name || '첨부'} · ${fmtChars(file.chars)}자`];
+  if (Number(file.total) > 1) bits.push(`${Number(file.part) || 1}/${Number(file.total)}부`);
   if (file.truncated) bits.push(`앞 ${fmtChars(ATTACH_MAX_CHARS)}자만 전달`);
   if (file.syncCut) bits.push('동기화된 일부');
   const label = `[첨부: ${bits.join(' · ')}]`;
@@ -413,17 +416,60 @@ function renderRoomListModal() {
 function updateComposerState() {
   const input = $('#input');
   const send = $('#sendBtn');
-  if (send) send.disabled = state.busy || (!input.value.trim() && !state.attachment);
+  const stop = $('#btnStop');
+  if (send) {
+    send.hidden = state.isRunning;
+    send.disabled = state.isRunning || (!input.value.trim() && !state.attachment);
+  }
+  if (stop) stop.hidden = !state.isRunning;
   const sum = $('#summaryBtn');
-  if (sum) sum.disabled = state.busy;
+  if (sum) sum.disabled = state.isRunning;
 }
+
+/* ---------------------------------------------------------------- 실행 상태 · 중지 */
+
+function beginRun() {
+  state.isRunning = true;
+  state.stopRequested = false;
+  state.abortController = new AbortController();
+  updateComposerState();
+}
+
+function endRun() {
+  state.isRunning = false;
+  state.stopRequested = false;
+  state.abortController = null;
+  state.pending = [];
+  setStatus('');
+  updateComposerState();
+}
+
+function stopRunning() {
+  if (!state.isRunning) return;
+  state.stopRequested = true;
+  const ctrl = state.abortController;
+  if (ctrl) { try { ctrl.abort(); } catch (_) {} }
+}
+
+function isAbortError(err) {
+  if (!err) return false;
+  const code = String(err.code || '');
+  return code === 'ABORTED' || err.name === 'AbortError';
+}
+
+function currentSignal() {
+  return state.abortController ? state.abortController.signal : undefined;
+}
+
+const STOP_NOTE = '사용자가 답변을 중지했어요.';
 
 /* ---------------------------------------------------------------- 첨부 파일 */
 
 function attachChipLabel(a) {
   if (!a) return '';
   let s = `${a.name} · ${fmtChars(a.chars)}자`;
-  if (a.truncated) s += ` (앞 ${fmtChars(a.text.length)}자만)`;
+  if (Number(a.total) > 1) s += ` · ${a.total}부 분할 전송`;
+  if (a.truncated) s += ` (앞 ${fmtChars(ATTACH_MAX_CHARS)}자만)`;
   return s;
 }
 
@@ -479,8 +525,12 @@ async function handleFilePicked(file) {
     if (!text.trim()) { toast('빈 파일이에요. 글자가 들어 있는 텍스트 파일을 골라 주세요.', true); return; }
     const originalChars = text.length;
     const truncated = originalChars > ATTACH_MAX_CHARS;
-    if (truncated) {
-      text = text.slice(0, ATTACH_MAX_CHARS);
+    if (truncated) text = text.slice(0, ATTACH_MAX_CHARS);
+    const chunks = splitAttachmentText(text).chunks;
+    const total = chunks.length;
+    if (total > 1) {
+      toast(`‘${shortLabel(file.name)}’ 첨부 · ${fmtChars(originalChars)}자 · ${total}부 분할 전송${truncated ? ` (앞 ${fmtChars(ATTACH_MAX_CHARS)}자만)` : ''}`);
+    } else if (truncated) {
       toast(`‘${shortLabel(file.name)}’ 파일이 커서 앞 ${fmtChars(ATTACH_MAX_CHARS)}자만 붙였어요 (원본 ${fmtChars(originalChars)}자).`);
     } else {
       toast(`‘${shortLabel(file.name)}’ 첨부 · ${fmtChars(originalChars)}자`);
@@ -490,6 +540,8 @@ async function handleFilePicked(file) {
       chars: originalChars,
       originalChars,
       text,
+      chunks,
+      total,
       truncated,
       encoding: decoded.encoding
     };
@@ -579,8 +631,84 @@ function parseMentions(text) {
 
 /* ---------------------------------------------------------------- 보내기 · 토론 */
 
+function splitFileMeta(att, chunk, part, total, groupId) {
+  return {
+    name: att.name,
+    chars: att.chars,
+    originalChars: att.originalChars,
+    text: chunk,
+    truncated: !!att.truncated,
+    part,
+    total,
+    groupId
+  };
+}
+
+async function runAiTurn(room, ai, statusText, waitText) {
+  setStatus(statusText);
+  state.pending = [{
+    ai,
+    startedAt: Date.now(),
+    waitText: waitText || (ai === 'exaone' ? '생각 중… (엑사원은 추론이 길면 조금 오래 걸려요)' : '생각 중…')
+  }];
+  renderMessages(true);
+  try {
+    const history = buildHistory(room, state.messages[room.id] || []);
+    const res = await callAI({
+      provider: ai,
+      settings: state.settings,
+      system: buildSystemPrompt(room, ai, state.globalPrompt),
+      messages: history,
+      signal: currentSignal()
+    });
+    state.pending = [];
+    addMessage(room.id, { role: 'ai', ai, text: res.text, meta: { model: res.model, ms: res.ms } });
+    renderMessages(true);
+  } catch (err) {
+    state.pending = [];
+    if (isAbortError(err) || state.stopRequested) { renderMessages(true); return; }
+    addMessage(room.id, { role: 'note', text: describeError(ai, err) });
+    renderMessages(true);
+  }
+}
+
+async function sendToAIs(room, targets, mentioned) {
+  let idx = 0;
+  for (const ai of targets) {
+    if (state.stopRequested) break;
+    idx++;
+    const info = AI_INFO[ai];
+    const st = mentioned
+      ? `${info.name} 답변 중…`
+      : `전체 토론 중 · ${idx}/${targets.length} ${info.name}${ai === 'exaone' ? ' (추론이 길면 오래 걸려요)' : ''}`;
+    await runAiTurn(room, ai, st);
+  }
+}
+
+/* 긴 파일 자동 분할 전송 — 1/N부부터 N/N부까지 순서대로 보낸다 */
+async function sendSplitFile(room, att, chunks, typed, targets) {
+  const total = chunks.length;
+  const groupId = uid('g');
+  for (let part = 1; part <= total; part++) {
+    if (state.stopRequested) break;
+    const isLast = part === total;
+    addMessage(room.id, {
+      role: 'user',
+      text: isLast ? (typed || DEFAULT_ATTACH_PROMPT) : `${part}/${total}부 먼저 읽어 두세요.`,
+      file: splitFileMeta(att, chunks[part - 1], part, total, groupId)
+    });
+    renderMessages(true);
+    for (const ai of targets) {
+      if (state.stopRequested) break;
+      const info = AI_INFO[ai];
+      const st = `파일 ${part}/${total}부 읽는 중 · ${info.name}${ai === 'exaone' ? ' (추론이 길면 오래 걸려요)' : ''}`;
+      await runAiTurn(room, ai, st, `파일 ${part}/${total}부 읽는 중…`);
+    }
+  }
+}
+
 async function handleSend() {
-  if (state.busy) return;
+  if (state.isRunning) return;
   const input = $('#input');
   const typed = input.value.trim();
   const att = state.attachment;
@@ -595,64 +723,62 @@ async function handleSend() {
   autoGrow();
   updateComposerState();
 
-  const userMsg = { role: 'user', text };
-  if (att) {
-    userMsg.file = {
-      name: att.name,
-      chars: att.chars,
-      originalChars: att.originalChars,
-      text: att.text,
-      truncated: !!att.truncated
-    };
-  }
-  addMessage(room.id, userMsg);
-  renderMessages(true);
-
   const mentioned = parseMentions(text);
   const targets = mentioned || AI_ORDER.filter((id) => !room.participants || room.participants[id] !== false);
+  const chunks = att ? (Array.isArray(att.chunks) && att.chunks.length ? att.chunks : [att.text]) : [];
+  const total = chunks.length;
+  const isSplit = !!(att && total > 1);
+
+  if (!att) {
+    addMessage(room.id, { role: 'user', text });
+    renderMessages(true);
+  } else if (!isSplit) {
+    addMessage(room.id, {
+      role: 'user', text,
+      file: {
+        name: att.name,
+        chars: att.chars,
+        originalChars: att.originalChars,
+        text: att.text,
+        truncated: !!att.truncated
+      }
+    });
+    renderMessages(true);
+  }
+
   if (!targets.length) {
+    if (isSplit) {
+      addMessage(room.id, {
+        role: 'user', text: `${1}/${total}부 먼저 읽어 두세요.`,
+        file: splitFileMeta(att, chunks[0], 1, total, uid('g'))
+      });
+      renderMessages(true);
+    }
     addMessage(room.id, { role: 'note', text: '켜둔 AI가 없어요. 위 AI 칩을 눌러 켜 주세요.' });
     renderMessages(true);
     scheduleSync();
     return;
   }
 
-  state.busy = true;
-  updateComposerState();
-  let idx = 0;
-  for (const ai of targets) {
-    idx++;
-    const info = AI_INFO[ai];
-    setStatus(mentioned ? `${info.name} 답변 중…` : `전체 토론 중 · ${idx}/${targets.length} ${info.name}${ai === 'exaone' ? ' (추론이 길면 오래 걸려요)' : ''}`);
-    state.pending = [{ ai, startedAt: Date.now(), waitText: ai === 'exaone' ? '생각 중… (엑사원은 추론이 길면 조금 오래 걸려요)' : '생각 중…' }];
+  beginRun();
+  let stopped = false;
+  try {
+    if (isSplit) await sendSplitFile(room, att, chunks, typed, targets);
+    else await sendToAIs(room, targets, mentioned);
+  } finally {
+    stopped = state.stopRequested;
+    state.pending = [];
+    if (stopped) addMessage(room.id, { role: 'note', text: STOP_NOTE });
+    endRun();
     renderMessages(true);
-    try {
-      const history = buildHistory(room, state.messages[room.id] || []);
-      const res = await callAI({
-        provider: ai,
-        settings: state.settings,
-        system: buildSystemPrompt(room, ai, state.globalPrompt),
-        messages: history
-      });
-      state.pending = [];
-      addMessage(room.id, { role: 'ai', ai, text: res.text, meta: { model: res.model, ms: res.ms } });
-      renderMessages(true);
-    } catch (err) {
-      state.pending = [];
-      addMessage(room.id, { role: 'note', text: describeError(ai, err) });
-      renderMessages(true);
-    }
+    scheduleSync();
   }
-  state.busy = false;
-  setStatus('');
-  updateComposerState();
-  scheduleSync();
 }
 
 /* ---------------------------------------------------------------- 핵심 요약 */
 
 async function runSummary() {
-  if (state.busy) return;
+  if (state.isRunning) return;
   const room = activeRoom();
   if (!room) return;
   const msgs = state.messages[room.id] || [];
@@ -664,29 +790,35 @@ async function runSummary() {
   if (!provider) { toast('요약할 AI가 없어요. 설정에서 키나 Apps Script URL을 넣어 주세요.', true); return; }
   const info = AI_INFO[provider];
 
-  state.busy = true;
-  updateComposerState();
+  beginRun();
   setStatus(`핵심 요약 중… (${info.name})`);
   state.pending = [{ ai: provider, startedAt: Date.now(), label: '핵심 요약', role: `서기 · ${info.name}`, waitText: '대화를 정리하는 중…' }];
   renderMessages(true);
 
+  let stopped = false;
   try {
     const res = await callAI({
       provider,
       settings: state.settings,
       system: buildSummarySystemPrompt(room, state.globalPrompt),
-      messages: [{ role: 'user', content: '아래 AI 단톡방 대화를 정해진 형식으로 요약해 주세요.\n\n' + buildSummaryInput(msgs) }]
+      messages: [{ role: 'user', content: '아래 AI 단톡방 대화를 정해진 형식으로 요약해 주세요.\n\n' + buildSummaryInput(msgs) }],
+      signal: currentSignal()
     });
     state.pending = [];
     addMessage(room.id, { role: 'summary', ai: provider, text: res.text, meta: { model: res.model, ms: res.ms } });
     toast('핵심 요약을 만들었어요.');
   } catch (err) {
     state.pending = [];
-    addMessage(room.id, { role: 'note', text: '요약 실패 — ' + describeError(provider, err) });
+    if (isAbortError(err) || state.stopRequested) {
+      stopped = true;
+    } else {
+      addMessage(room.id, { role: 'note', text: '요약 실패 — ' + describeError(provider, err) });
+    }
   } finally {
-    state.busy = false;
-    setStatus('');
-    updateComposerState();
+    stopped = stopped || state.stopRequested;
+    state.pending = [];
+    if (stopped) addMessage(room.id, { role: 'note', text: STOP_NOTE });
+    endRun();
     renderMessages(true);
     scheduleSync();
   }
@@ -1206,6 +1338,7 @@ function bindEvents() {
     }
   });
   $('#sendBtn').addEventListener('click', handleSend);
+  $('#btnStop').addEventListener('click', stopRunning);
 
   // 설정 모달
   ['#setGeminiKey', '#setHasaKey', '#setExaoneKey'].forEach((sel) => $(sel).addEventListener('input', refreshKeyDots));

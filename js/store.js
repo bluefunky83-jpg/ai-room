@@ -69,11 +69,50 @@ const KEY = {
 export const GLOBAL_PROMPT_KEY = 'ai_room_global_prompt';
 export const GLOBAL_PROMPT_MAX = 4000;
 
-/* 첨부 파일 — 본문은 최대 120,000자까지 담고, 시트 동기화는 셀 50,000자 제한 아래 45,000자로 방어 */
-export const ATTACH_MAX_CHARS = 120000;
+/* 첨부 파일 — 45,000자(CHUNK_SIZE) 이하는 한 번에, 초과하면 줄바꿈 경계를 우선해 자동 분할 전송한다.
+   안전상한: 최대 500,000자 · 최대 12조각. 시트 동기화는 셀 50,000자 제한 아래 45,000자로 방어 */
+export const CHUNK_SIZE = 45000;
+export const ATTACH_MAX_CHARS = 500000;
+export const ATTACH_MAX_CHUNKS = 12;
 export const ATTACH_SYNC_MAX_CHARS = 45000;
 export const ATTACH_MARKER = '\n[[ai-room:file]]';
 export const DEFAULT_ATTACH_PROMPT = '첨부 파일을 읽고 의견을 말해 줘.';
+
+/** 파일 본문을 CHUNK_SIZE 이하 조각으로 나눈다. 줄바꿈(\n) 경계를 우선하고, 없으면 그대로 자른다. */
+export function splitAttachmentText(text, size = CHUNK_SIZE, maxChunks = ATTACH_MAX_CHUNKS) {
+  const s = String(text == null ? '' : text);
+  const limit = Math.max(1, Number(size) || CHUNK_SIZE);
+  const cap = Math.max(1, Number(maxChunks) || ATTACH_MAX_CHUNKS);
+  const chunks = [];
+  let pos = 0;
+  while (pos < s.length && chunks.length < cap) {
+    let end = Math.min(pos + limit, s.length);
+    if (end < s.length) {
+      const nl = s.lastIndexOf('\n', end - 1);
+      if (nl >= pos + Math.floor(limit / 2)) end = nl + 1;
+    }
+    // 서로게이트 쌍(이모지 등) 중간에서 자르지 않는다
+    if (end < s.length) {
+      const code = s.charCodeAt(end - 1);
+      if (code >= 0xD800 && code <= 0xDBFF) end -= 1;
+    }
+    if (end <= pos) end = Math.min(pos + limit, s.length);
+    chunks.push(s.slice(pos, end));
+    pos = end;
+  }
+  return { chunks, remaining: s.length - pos };
+}
+
+/** 분할 전송 조각에 AI에게 붙여 주는 안내 문구 */
+export function splitPartNote(name, part, total) {
+  const n = String(name || '첨부');
+  const p = Number(part) || 1;
+  const t = Number(total) || 1;
+  if (p >= t) {
+    return `다음은 전체 파일(${n})의 ${p}/${t}부(마지막 부분)입니다. 이전 부수의 메모와 이 마지막 부분을 종합해 아래 요청에 본격적으로 답하세요.`;
+  }
+  return `다음은 전체 파일(${n})의 ${p}/${t}부입니다. 아직 뒷부분이 남아 있으므로 핵심 인물·사건만 짧게(5줄 이내) 메모하며 읽고 대기하세요.`;
+}
 
 export function fmtChars(n) {
   return Number(n || 0).toLocaleString('ko-KR');
@@ -96,6 +135,11 @@ export function wireMessageText(m) {
     trunc: !!f.truncated,
     cut: false
   };
+  if (Number(f.total) > 1 && Number(f.part) >= 1) {
+    meta.part = Number(f.part);
+    meta.total = Number(f.total);
+    if (f.groupId) meta.group = String(f.groupId);
+  }
   const build = (bodyText, baseText) => baseText + ATTACH_MARKER + JSON.stringify(meta) + '\n' + bodyText;
   let baseText = base;
   let bodyText = f.text;
@@ -134,7 +178,10 @@ export function unwireMessage(m) {
       originalChars: Number(meta.orig) || chars,
       text: body,
       truncated: !!meta.trunc,
-      syncCut: !!meta.cut
+      syncCut: !!meta.cut,
+      ...(Number(meta.total) > 1 && Number(meta.part) >= 1
+        ? { part: Number(meta.part), total: Number(meta.total), groupId: meta.group ? String(meta.group) : '' }
+        : {})
     }
   };
 }

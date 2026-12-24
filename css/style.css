@@ -467,6 +467,8 @@ svg { display: block; }
 }
 .send-btn svg { width: 1.1rem; height: 1.1rem; stroke-width: 2; }
 .send-btn:disabled { opacity: 0.4; cursor: default; }
+.send-btn.stop-btn { border-color: var(--danger); background: var(--danger); color: #1d0b0b; }
+.send-btn.stop-btn svg { width: 0.95rem; height: 0.95rem; }
 
 .statusline {
   display: flex;

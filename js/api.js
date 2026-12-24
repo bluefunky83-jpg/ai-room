@@ -1,6 +1,6 @@
 /* AI 단톡방 — AI 호출(직통 · Apps Script 프록시) · 동기화 · 드라이브 저장 */
 
-import { AI_INFO, AI_ORDER, GEMINI_MODELS } from './store.js';
+import { AI_INFO, AI_ORDER, GEMINI_MODELS, splitPartNote } from './store.js';
 
 export class AiError extends Error {
   constructor(code, message, status) {
@@ -66,20 +66,52 @@ export function buildSystemPrompt(room, target, globalPrompt) {
   return combineSystemPrompt({ globalPrompt, roomPrompt: room && room.topic, base });
 }
 
-/** 대화 기록 → [{role:'user'|'assistant', content}] (중복 역할 합치기 · 오래된 것부터 잘라내기) */
+/** 대화 기록 → [{role:'user'|'assistant', content}] (중복 역할 합치기 · 오래된 것부터 잘라내기)
+ *  분할 첨부: 이미 지나간 부수의 거대한 본문은 생략 표시로 바꾸고, 그 부수에서 AI들이 남긴 메모 + 현재 부수 본문만 넘긴다. */
 export function buildHistory(room, messages) {
+  // 같은 분할 묶음(groupId)에서 가장 나중 부수(현재 부수)를 찾는다
+  const latestPart = {};
+  for (const m of messages || []) {
+    if (!m || m.role !== 'user' || !m.file) continue;
+    const f = m.file;
+    if (Number(f.total) > 1 && Number(f.part) >= 1) {
+      const g = f.groupId || f.name || '';
+      latestPart[g] = Math.max(latestPart[g] || 0, Number(f.part));
+    }
+  }
+
   const src = [];
   for (const m of messages || []) {
     if (!m) continue;
     if (m.role === 'user') {
       let content = String(m.text || '').trim();
-      if (m.file && typeof m.file.text === 'string') {
-        const bits = [`${m.file.name || '첨부'} · ${Number(m.file.chars) || m.file.text.length}자`];
-        if (m.file.truncated) bits.push('앞부분만 전달');
-        if (m.file.syncCut) bits.push('동기화된 일부');
-        content += `\n\n[첨부 파일: ${bits.join(' · ')}]\n${m.file.text}`;
+      const f = m.file;
+      let hasFile = false;
+      let splitGroup = '';
+      if (f && typeof f.text === 'string') {
+        const total = Number(f.total) || 1;
+        const part = Number(f.part) || 0;
+        const isSplit = total > 1 && part >= 1;
+        const g = f.groupId || f.name || '';
+        const elided = isSplit && part < (latestPart[g] || part);
+        if (elided) {
+          // 이전 부수의 본문은 통째로 빼고 짧은 생략 표시만 남긴다
+          content += `\n\n[이전 첨부 ${part}/${total}부 본문 생략 — 위 AI들의 핵심 메모 참고]`;
+          splitGroup = g;
+        } else {
+          hasFile = true;
+          if (isSplit) {
+            content += `\n\n${splitPartNote(f.name || '첨부', part, total)}`;
+            splitGroup = g;
+          }
+          const bits = [`${f.name || '첨부'} · ${Number(f.chars) || f.text.length}자`];
+          if (isSplit) bits.push(`${part}/${total}부`);
+          if (f.truncated) bits.push('앞부분만 전달');
+          if (f.syncCut) bits.push('동기화된 일부');
+          content += `\n\n[첨부 파일: ${bits.join(' · ')}]\n${f.text}`;
+        }
       }
-      src.push({ role: 'user', content: content.trim(), hasFile: !!(m.file && typeof m.file.text === 'string') });
+      src.push({ role: 'user', content: content.trim(), hasFile, splitGroup });
     } else if (m.role === 'ai') src.push({ role: 'assistant', content: `[${AI_INFO[m.ai]?.name || m.ai}] ${String(m.text || '').trim()}` });
     else if (m.role === 'summary') src.push({ role: 'assistant', content: `[핵심 요약] ${String(m.text || '').trim()}` });
   }
@@ -87,19 +119,29 @@ export function buildHistory(room, messages) {
 
   // 뒤에서부터 잘라낸다 — 가장 최근 사용자 메시지와 가장 최근 첨부 파일은 길어도 통째로 남긴다
   const keepAttachIdx = src.reduce((acc, m, i) => (m.role === 'user' && m.hasFile ? i : acc), -1);
+
+  // 분할 첨부를 보내는 중이면 그 묶음의 첫 부터만 맥락으로 쓴다(그 앞의 다른 대화는 뺀다)
+  let startIdx = 0;
+  if (keepAttachIdx >= 0 && src[keepAttachIdx].splitGroup) {
+    const g = src[keepAttachIdx].splitGroup;
+    const first = src.findIndex((x) => x.splitGroup === g);
+    if (first >= 0) startIdx = first;
+  }
+
   const kept = [];
   let chars = 0;
   let hasUser = false;
-  for (let i = src.length - 1; i >= 0; i--) {
+  for (let i = src.length - 1; i >= startIdx; i--) {
     const m = src[i];
     if (kept.length >= HISTORY_MAX_COUNT) break;
     const mustKeep = i === keepAttachIdx;
     const olderThanKeep = keepAttachIdx >= 0 ? i < keepAttachIdx : hasUser;
-    if (!mustKeep && kept.length > 0 && olderThanKeep && chars + m.content.length > HISTORY_MAX_CHARS) break;
+    // 꼭 남기는 현재 첨부 본문은 예산에서 빼고, 나머지(메모·생략 표시·최근 대화)만 HISTORY_MAX_CHARS로 제한
+    const add = mustKeep ? 0 : m.content.length;
+    if (!mustKeep && kept.length > 0 && olderThanKeep && chars + add > HISTORY_MAX_CHARS) break;
     kept.unshift(m);
-    chars += m.content.length;
+    chars += add;
     if (m.role === 'user') hasUser = true;
-    if (mustKeep && chars > HISTORY_MAX_CHARS) break;
   }
 
   // 같은 역할 연속 합치기
@@ -129,6 +171,7 @@ export function buildSummaryInput(messages) {
       lines.push(`[사용자] ${String(m.text || '').trim()}`);
       if (m.file && typeof m.file.text === 'string') {
         const bits = [`${m.file.name || '첨부'} · ${Number(m.file.chars) || m.file.text.length}자`];
+        if (Number(m.file.total) > 1) bits.push(`${Number(m.file.part) || 1}/${Number(m.file.total)}부`);
         if (m.file.truncated) bits.push('앞부분만 전달');
         if (m.file.syncCut) bits.push('동기화된 일부');
         attachments.push(`[첨부 파일: ${bits.join(' · ')}]\n${m.file.text}`);
@@ -166,8 +209,13 @@ export function buildSummarySystemPrompt(room, globalPrompt) {
 
 /* ---------------------------------------------------------------- 프록시 공통 */
 
-async function postProxy(proxyUrl, payload, timeoutMs) {
+async function postProxy(proxyUrl, payload, timeoutMs, externalSignal) {
   const ctrl = new AbortController();
+  const onAbort = () => { try { ctrl.abort(); } catch (_) {} };
+  if (externalSignal) {
+    if (externalSignal.aborted) onAbort();
+    else externalSignal.addEventListener('abort', onAbort, { once: true });
+  }
   const timer = setTimeout(() => ctrl.abort(), timeoutMs || 30000);
   let res;
   try {
@@ -180,11 +228,16 @@ async function postProxy(proxyUrl, payload, timeoutMs) {
     });
   } catch (err) {
     clearTimeout(timer);
+    if (externalSignal) externalSignal.removeEventListener('abort', onAbort);
+    if (externalSignal && externalSignal.aborted) throw new AiError('ABORTED', '사용자가 답변을 중지했어요');
     if (err && err.name === 'AbortError') throw new AiError('TIMEOUT', '응답 시간이 초과됐어요');
     throw new AiError('NETWORK', '서버에 연결하지 못했어요');
   }
   clearTimeout(timer);
-  const text = await res.text().catch(() => '');
+  if (externalSignal) externalSignal.removeEventListener('abort', onAbort);
+  let text = '';
+  try { text = await res.text(); } catch (_) { text = ''; }
+  if (externalSignal && externalSignal.aborted) throw new AiError('ABORTED', '사용자가 답변을 중지했어요');
   let data = null;
   try { data = JSON.parse(text); } catch (_) { data = null; }
   if (!data || typeof data !== 'object') {
@@ -242,7 +295,7 @@ function shouldFallbackGemini(err) {
   return GEMINI_FALLBACK_CODES.includes(code);
 }
 
-async function callGeminiOnce({ model, settings, apiKey, system, messages }) {
+async function callGeminiOnce({ model, settings, apiKey, system, messages, signal }) {
   if (hasProxy(settings)) {
     const proxyUrl = String(settings.proxyUrl).trim();
     const payload = {
@@ -255,17 +308,17 @@ async function callGeminiOnce({ model, settings, apiKey, system, messages }) {
       maxTokens: MAX_TOKENS.gemini,
       temperature: TEMPERATURE.gemini
     };
-    const data = await postProxy(proxyUrl, payload, 100000);
+    const data = await postProxy(proxyUrl, payload, 100000, signal);
     if (!data.ok) throw new AiError(data.error || 'PROXY_ERROR', data.message || '', data.status || 0);
     const d = data.data || {};
     if (!d.text) throw new AiError('EMPTY', '빈 응답이에요');
     return { text: String(d.text), model: d.model || model, usage: d.usage || null };
   }
   if (!apiKey) throw new AiError('NO_KEY', '키가 없어요');
-  return callGeminiDirect({ apiKey, model, system, messages });
+  return callGeminiDirect({ apiKey, model, system, messages, signal });
 }
 
-export async function callAI({ provider, settings, system, messages }) {
+export async function callAI({ provider, settings, system, messages, signal }) {
   const info = AI_INFO[provider];
   if (!info) throw new AiError('UNKNOWN_PROVIDER', '알 수 없는 AI: ' + provider);
 
@@ -278,7 +331,7 @@ export async function callAI({ provider, settings, system, messages }) {
     let lastErr = null;
     for (let i = 0; i < models.length; i++) {
       try {
-        const out = await callGeminiOnce({ model: models[i], settings, apiKey, system, messages });
+        const out = await callGeminiOnce({ model: models[i], settings, apiKey, system, messages, signal });
         if (i > 0) out.fallbackFrom = models[0];
         out.ms = Math.round(performance.now() - t0);
         return out;
@@ -306,7 +359,7 @@ export async function callAI({ provider, settings, system, messages }) {
     };
     if (provider === 'exaone') payload.reasoningEffort = settings.exaoneEffort || 'low';
     const timeout = provider === 'exaone' ? 150000 : 100000;
-    const data = await postProxy(proxyUrl, payload, timeout);
+    const data = await postProxy(proxyUrl, payload, timeout, signal);
     if (!data.ok) throw new AiError(data.error || 'PROXY_ERROR', data.message || '', data.status || 0);
     const d = data.data || {};
     if (!d.text) throw new AiError('EMPTY', '빈 응답이에요');
@@ -316,14 +369,14 @@ export async function callAI({ provider, settings, system, messages }) {
       throw new AiError('CORS', '브라우저 직접 호출은 CORS로 막혀 있어요');
     }
     if (!apiKey) throw new AiError('NO_KEY', '키가 없어요');
-    out = await callGeminiDirect({ apiKey, model, system, messages });
+    out = await callGeminiDirect({ apiKey, model, system, messages, signal });
   }
 
   out.ms = Math.round(performance.now() - t0);
   return out;
 }
 
-async function callGeminiDirect({ apiKey, model, system, messages }) {
+async function callGeminiDirect({ apiKey, model, system, messages, signal }) {
   const url = GEMINI_BASE + encodeURIComponent(model) + ':generateContent';
   const contents = [];
   for (const m of messages) {
@@ -343,6 +396,11 @@ async function callGeminiDirect({ apiKey, model, system, messages }) {
   if (system) body.systemInstruction = { parts: [{ text: system }] };
 
   const ctrl = new AbortController();
+  const onAbort = () => { try { ctrl.abort(); } catch (_) {} };
+  if (signal) {
+    if (signal.aborted) onAbort();
+    else signal.addEventListener('abort', onAbort, { once: true });
+  }
   const timer = setTimeout(() => ctrl.abort(), 90000);
   let res;
   try {
@@ -354,13 +412,17 @@ async function callGeminiDirect({ apiKey, model, system, messages }) {
     });
   } catch (err) {
     clearTimeout(timer);
+    if (signal) signal.removeEventListener('abort', onAbort);
+    if (signal && signal.aborted) throw new AiError('ABORTED', '사용자가 답변을 중지했어요');
     if (err && err.name === 'AbortError') throw new AiError('TIMEOUT', '응답 시간이 초과됐어요');
     throw new AiError('NETWORK', '연결하지 못했어요');
   }
   clearTimeout(timer);
+  if (signal) signal.removeEventListener('abort', onAbort);
 
   let data = null;
   try { data = await res.json(); } catch (_) { data = null; }
+  if (signal && signal.aborted) throw new AiError('ABORTED', '사용자가 답변을 중지했어요');
   if (!res.ok) {
     const msg = data && data.error && data.error.message ? data.error.message : 'HTTP ' + res.status;
     throw new AiError('UPSTREAM_' + res.status, msg, res.status);
@@ -390,6 +452,7 @@ export function describeError(provider, err) {
   const status = Number(err && err.status) || 0;
 
   if (code === 'NO_KEY') return `${name} API 키가 없어요. 설정(위 톱니)에서 키를 넣어 주세요.`;
+  if (code === 'ABORTED') return '사용자가 답변을 중지했어요.';
   if (code === 'CORS') {
     return `브라우저에서 ${name} 직접 호출은 CORS로 막혀 있어요. 설정에서 Apps Script 웹앱 URL을 넣으면 바로 불러요. (제미나이는 URL 없이도 직통으로 돼요)`;
   }
