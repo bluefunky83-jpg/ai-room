@@ -1,0 +1,222 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#070b14">
+<meta name="description" content="제미나이 · HASA · 엑사원 멀티 AI 단톡방">
+<title>AI 단톡방</title>
+<link rel="manifest" href="./manifest.json">
+<link rel="icon" href="./icons/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="./icons/icon-192.png">
+<link rel="stylesheet" href="./css/style.css">
+<script>
+  /* 글자 배율을 첫 그리기 전에 반영한다 */
+  try {
+    var s = JSON.parse(localStorage.getItem('airoom.settings.v1') || '{}');
+    var sc = Number(s && s.fontScale);
+    if (sc === 110 || sc === 120 || sc === 130) document.documentElement.style.setProperty('--scale', String(sc / 100));
+  } catch (e) {}
+</script>
+</head>
+<body>
+<div class="layout">
+  <!-- PC 사이드바: 방 목록 즉시 노출 -->
+  <aside class="sidebar" aria-label="방 목록">
+    <div class="side-head">
+      <span>방</span>
+      <button class="btn sm" id="sideNewRoomBtn" type="button">+ 새 방</button>
+    </div>
+    <ul class="side-rooms" id="sideRooms"></ul>
+    <div class="side-foot" id="sideFoot">제미나이 · HASA · 엑사원</div>
+  </aside>
+
+  <div class="app">
+    <header class="topbar">
+      <div class="brand">
+        <svg class="brand-mark" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+          <path d="M4 5h16v11H9l-5 4z"/>
+          <path d="M8 10.5h1.2M11.4 10.5h1.2M14.8 10.5H16" stroke-width="2" stroke-linecap="square"/>
+        </svg>
+        <span class="brand-name">AI 단톡방</span>
+      </div>
+      <div class="fontseg" id="fontSeg" role="group" aria-label="글자 크기">
+        <button type="button" class="fs-btn" data-scale="100">100</button>
+        <button type="button" class="fs-btn" data-scale="110">110</button>
+        <button type="button" class="fs-btn" data-scale="120">120</button>
+        <button type="button" class="fs-btn" data-scale="130">130</button>
+      </div>
+      <button type="button" class="icon-btn" id="settingsBtn" aria-label="설정" title="설정">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+          <circle cx="12" cy="12" r="3.2"/>
+          <path d="M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3M5.2 5.2l2.1 2.1M16.7 16.7l2.1 2.1M18.8 5.2l-2.1 2.1M7.3 16.7l-2.1 2.1"/>
+        </svg>
+      </button>
+    </header>
+
+    <section class="roombar">
+      <button type="button" class="room-select" id="roomSelectBtn" aria-haspopup="dialog" title="방 목록 · 만들기">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+          <path d="M4 6h16M4 12h16M4 18h10"/>
+        </svg>
+        <span class="room-title" id="roomNameLabel">…</span>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+          <path d="M6 9l6 6 6-6"/>
+        </svg>
+      </button>
+      <div class="room-actions">
+        <button type="button" class="btn ghost" id="summaryBtn">핵심 요약</button>
+        <button type="button" class="btn ghost" id="mdBtn">.md 저장</button>
+      </div>
+      <div class="room-topic" id="roomTopic" hidden></div>
+    </section>
+
+    <section class="airow" id="aiRow" aria-label="참여 AI"></section>
+
+    <main class="chatwrap" id="chatwrap">
+      <div class="chat" id="chat" aria-live="polite"></div>
+    </main>
+
+    <footer class="composer">
+      <div class="statusline" id="statusLine" hidden><span class="spin" aria-hidden="true"></span><span id="statusText"></span></div>
+      <div class="composer-inner">
+        <textarea id="input" rows="1" placeholder="주제나 메시지를 보내세요" enterkeyhint="send" autocomplete="off"></textarea>
+        <button type="button" class="send-btn" id="sendBtn" aria-label="보내기" title="보내기 (Enter)">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+            <path d="M12 19V5M6 11l6-6 6 6"/>
+          </svg>
+        </button>
+      </div>
+      <div class="hint">@제미나이 · @HASA · @엑사원 부르면 그 AI만 · Shift+Enter 줄바꿈</div>
+    </footer>
+  </div>
+</div>
+
+<!-- 방 목록 · 만들기 · 편집 -->
+<div class="modal-backdrop" id="roomsModal" hidden>
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="roomsTitle">
+    <div class="modal-head">
+      <h2 id="roomsTitle">방</h2>
+      <button type="button" class="icon-btn" data-close="roomsModal" aria-label="닫기">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
+      </button>
+    </div>
+    <div class="modal-body">
+      <div class="roomlist" id="roomListModal"></div>
+      <div class="row" style="gap:.3rem">
+        <span class="section-label">빠른 시작</span>
+        <div class="quickrooms" id="quickRooms"></div>
+      </div>
+      <div class="col" style="gap:.35rem;border-top:1px solid var(--border);padding-top:.45rem">
+        <label class="field"><span>새 방 이름</span>
+          <input id="newRoomName" type="text" maxlength="60" placeholder="예: 소설 리메이크" autocomplete="off">
+        </label>
+        <label class="field"><span>주제·시스템 프롬프트 (선택)</span>
+          <textarea id="newRoomTopic" rows="2" placeholder="이 방의 주제나 AI들에게 줄 지시를 적어 두세요"></textarea>
+        </label>
+        <div class="row">
+          <button type="button" class="btn primary" id="newRoomCreate">새 방 만들기</button>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- 설정 -->
+<div class="modal-backdrop" id="settingsModal" hidden>
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="settingsTitle">
+    <div class="modal-head">
+      <h2 id="settingsTitle">설정</h2>
+      <button type="button" class="icon-btn" data-close="settingsModal" aria-label="닫기">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
+      </button>
+    </div>
+    <div class="modal-body">
+      <p class="note-line">API 키는 이 브라우저(localStorage)에만 저장돼요. 코드·저장소·드라이브 어디에도 키를 적지 않습니다.</p>
+
+      <h3 class="sec-title">API 키</h3>
+      <label class="field"><span>제미나이 (Gemini) API 키 <em class="ai-dot" id="keyDotGemini"></em></span>
+        <input id="setGeminiKey" type="password" autocomplete="off" spellcheck="false" placeholder="AIza…">
+      </label>
+      <label class="field"><span>HASA (공공 AI Hub · Open AI Service Hub) 키 <em class="ai-dot" id="keyDotHasa"></em></span>
+        <input id="setHasaKey" type="password" autocomplete="off" spellcheck="false" placeholder="HASA 개발키">
+      </label>
+      <label class="field"><span>EXAONE (K-EXAONE) API 키 <em class="ai-dot" id="keyDotExaone"></em></span>
+        <input id="setExaoneKey" type="password" autocomplete="off" spellcheck="false" placeholder="EXAONE API 키">
+      </label>
+
+      <h3 class="sec-title">모델</h3>
+      <div class="row" style="align-items:flex-start">
+        <label class="field" style="flex:1 1 9rem"><span>제미나이 모델</span>
+          <select id="setGeminiModel"></select>
+        </label>
+        <label class="field" style="flex:1 1 9rem"><span>HASA 모델</span>
+          <select id="setHasaModel"></select>
+        </label>
+      </div>
+      <label class="field"><span>엑사원 추론 강도</span>
+        <select id="setExaoneEffort">
+          <option value="low">low — 빠름 (기본)</option>
+          <option value="high">high — 더 깊게</option>
+          <option value="max">max — 가장 깊게 (느림)</option>
+        </select>
+      </label>
+
+      <h3 class="sec-title">PC·폰 연결 + CORS (Apps Script 프록시)</h3>
+      <label class="field"><span>Apps Script 웹앱 URL (선택)</span>
+        <input id="setProxyUrl" type="url" autocomplete="off" spellcheck="false" placeholder="https://script.google.com/macros/s/…/exec">
+      </label>
+      <div class="row">
+        <button type="button" class="btn" id="pingBtn">연결 확인</button>
+        <button type="button" class="btn" id="copyGsBtn">Code.gs 복사</button>
+        <a class="btn ghost" href="./backend/Code.gs" target="_blank" rel="noopener">Code.gs 열기</a>
+      </div>
+      <div class="ping-result" id="pingResult" hidden></div>
+      <details class="deploy">
+        <summary>1분 배포 안내 (Apps Script)</summary>
+        <ol>
+          <li><code>script.google.com</code> → 새 프로젝트 → 이름 <code>AI 단톡방 백엔드</code></li>
+          <li>기본 내용을 지우고 <b>Code.gs 복사</b>한 내용을 붙여넣기 → 저장</li>
+          <li>배포 → 새 배포 → 유형 <b>웹 앱</b> · 실행 계정 <b>나</b> · 액세스 <b>모든 사용자(Anyone)</b> → 배포 → 권한 허용</li>
+          <li>나온 웹앱 URL(<code>…/exec</code>)을 위 칸에 붙여넣기 → <b>연결 확인</b> → <b>저장</b></li>
+        </ol>
+        <p>처음 요청 때 드라이브에 스프레드시트 <code>AI_ROOM_DATA</code>와 폴더 <code>AI단톡방</code>이 자동으로 만들어져요. URL을 아는 사람은 프록시를 부를 수 있으니 공개 게시판에 올리지 마세요.</p>
+      </details>
+      <p class="note-line" id="proxyNote">URL을 넣으면 HASA·엑사원 호출과 PC↔폰 방/대화 동기화, 드라이브 .md 저장까지 열려요. 비워 두면 제미나이 직통 + 이 기기 로컬 저장만 동작해요.</p>
+
+      <div class="modal-foot">
+        <button type="button" class="btn" data-close="settingsModal">닫기</button>
+        <button type="button" class="btn primary" id="saveSettingsBtn">저장</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- .md 저장 -->
+<div class="modal-backdrop" id="mdModal" hidden>
+  <div class="modal small" role="dialog" aria-modal="true" aria-labelledby="mdTitle">
+    <div class="modal-head">
+      <h2 id="mdTitle">.md 저장</h2>
+      <button type="button" class="icon-btn" data-close="mdModal" aria-label="닫기">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
+      </button>
+    </div>
+    <div class="modal-body">
+      <p class="note-line" id="mdDesc"></p>
+      <label class="check"><input type="checkbox" id="mdDrive">
+        <span>구글 드라이브 <b>AI단톡방</b> 폴더에도 저장 <span class="note-line" id="mdDriveHint"></span></span>
+      </label>
+      <div class="col">
+        <button type="button" class="btn primary" id="mdDownAll">전체 대화 .md 받기</button>
+        <button type="button" class="btn" id="mdDownSummary">요약본 .md 받기</button>
+      </div>
+      <div class="md-result" id="mdResult" hidden></div>
+    </div>
+  </div>
+</div>
+
+<div class="toast" id="toast" hidden></div>
+
+<script type="module" src="./js/app.js"></script>
+</body>
+</html>

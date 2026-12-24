@@ -1,0 +1,357 @@
+/* AI 단톡방 — 저장소(localStorage) · 상수 · 내보내기 도우미 */
+
+export const AI_ORDER = ['gemini', 'hasa', 'exaone'];
+
+export const AI_INFO = {
+  gemini: {
+    id: 'gemini',
+    name: '제미나이',
+    roleName: '창의·확장',
+    roleDesc: '아이디어를 과감하게 확장하고 새로운 관점과 가능성을 제시한다. 다른 발언을 이어받아 더 크게 키운다.',
+    defaultModel: 'gemini-3.1-flash-lite',
+    providerLabel: 'Google Gemini',
+    direct: true
+  },
+  hasa: {
+    id: 'hasa',
+    name: 'HASA',
+    roleName: '다각적 검토',
+    roleDesc: '여러 각도에서 허점·위험·반론·대안을 점검한다. 근거가 약한 주장은 짚는다.',
+    defaultModel: 'gpt-oss-120b',
+    providerLabel: '공공 AI Hub · Open AI Service Hub',
+    direct: false
+  },
+  exaone: {
+    id: 'exaone',
+    name: '엑사원',
+    roleName: '논리·서기',
+    roleDesc: '논리적으로 정리하고 쟁점·결론·할 일을 간결하게 기록한다. 요약과 문서화를 맡는다.',
+    defaultModel: 'k-exaone',
+    providerLabel: 'LG AI Research K-EXAONE',
+    direct: false
+  }
+};
+
+export const GEMINI_MODELS = [
+  { id: 'gemini-3.1-flash-lite', label: 'gemini-3.1-flash-lite (빠름 · 기본)' },
+  { id: 'gemini-3.5-flash-lite', label: 'gemini-3.5-flash-lite' },
+  { id: 'gemini-3-flash-preview', label: 'gemini-3-flash-preview' },
+  { id: 'gemini-3.5-flash', label: 'gemini-3.5-flash' }
+];
+
+export const HASA_MODELS = [
+  { id: 'gpt-oss-120b', label: 'gpt-oss-120b (기본)' },
+  { id: 'qwen3-next-80b', label: 'qwen3-next-80b' },
+  { id: 'exaone-4.0-32b', label: 'exaone-4.0-32b' },
+  { id: 'gemma-4-31b', label: 'gemma-4-31b' }
+];
+
+export const EXAONE_MODELS = [{ id: 'k-exaone', label: 'k-exaone' }];
+
+export const FONT_SCALES = [100, 110, 120, 130];
+
+export const QUICK_ROOM_SUGGESTIONS = ['소설 리메이크', '성장앱 검수', '자유 토론'];
+
+export const QUICK_PROMPTS = [
+  '앱 이름 후보를 각자 관점에서 3개씩 제안해 줘.',
+  '이 문장을 다듬고 다각도로 검토해 줘: ',
+  '오늘 할 일을 우선순위로 나눠 줘.'
+];
+
+const KEY = {
+  settings: 'airoom.settings.v1',
+  rooms: 'airoom.rooms.v1',
+  msgs: 'airoom.msgs.v1',
+  active: 'airoom.active.v1'
+};
+
+export function defaultSettings() {
+  return {
+    fontScale: 100,
+    keys: { gemini: '', hasa: '', exaone: '' },
+    models: { gemini: 'gemini-3.1-flash-lite', hasa: 'gpt-oss-120b', exaone: 'k-exaone' },
+    exaoneEffort: 'low',
+    proxyUrl: ''
+  };
+}
+
+function readJson(k, fallback) {
+  try {
+    const raw = localStorage.getItem(k);
+    if (!raw) return fallback;
+    const v = JSON.parse(raw);
+    return v == null ? fallback : v;
+  } catch (_) {
+    return fallback;
+  }
+}
+
+function writeJson(k, v) {
+  try { localStorage.setItem(k, JSON.stringify(v)); } catch (_) {}
+}
+
+export function loadSettings() {
+  const d = defaultSettings();
+  const s = readJson(KEY.settings, {});
+  return {
+    ...d,
+    ...s,
+    keys: { ...d.keys, ...(s.keys || {}) },
+    models: { ...d.models, ...(s.models || {}) },
+    fontScale: FONT_SCALES.includes(Number(s.fontScale)) ? Number(s.fontScale) : 100
+  };
+}
+export function saveSettings(s) { writeJson(KEY.settings, s); }
+
+export function loadRooms() {
+  const list = readJson(KEY.rooms, []);
+  return Array.isArray(list) ? list : [];
+}
+export function saveRooms(list) { writeJson(KEY.rooms, list); }
+
+export function loadMessages() {
+  const m = readJson(KEY.msgs, {});
+  return m && typeof m === 'object' ? m : {};
+}
+export function saveMessages(m) { writeJson(KEY.msgs, m); }
+
+export function loadActive() { return localStorage.getItem(KEY.active) || ''; }
+export function saveActive(id) { try { localStorage.setItem(KEY.active, id || ''); } catch (_) {} }
+
+export function uid(prefix) {
+  return prefix + '_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 7);
+}
+
+export function newRoom(name, topic) {
+  const now = Date.now();
+  return {
+    id: uid('r'),
+    name: String(name || '새 방').trim().slice(0, 60),
+    topic: String(topic || '').trim().slice(0, 4000),
+    participants: { gemini: true, hasa: true, exaone: true },
+    createdAt: now,
+    updatedAt: now,
+    deleted: false,
+    dirty: true
+  };
+}
+
+/* ---------------------------------------------------------------- 시간 */
+
+const KST = 'Asia/Seoul';
+
+function parts(ts) {
+  const d = new Date(ts || Date.now());
+  const fmt = new Intl.DateTimeFormat('ko-KR', {
+    timeZone: KST, year: 'numeric', month: '2-digit', day: '2-digit',
+    hour: '2-digit', minute: '2-digit', hour12: false, weekday: 'short'
+  });
+  const o = {};
+  for (const p of fmt.formatToParts(d)) o[p.type] = p.value;
+  let h = o.hour === '24' ? '00' : o.hour;
+  return { y: o.year, m: o.month, d: o.day, h, min: o.minute, wd: (o.weekday || '').replace('요일', '') };
+}
+
+export function fmtTime(ts) {
+  const p = parts(ts);
+  return `${p.h}:${p.min}`;
+}
+
+export function fmtDateTime(ts) {
+  const p = parts(ts);
+  return `${p.y}-${p.m}-${p.d} ${p.h}:${p.min}`;
+}
+
+export function fmtDay(ts) {
+  const p = parts(ts);
+  return `${p.y}-${p.m}-${p.d} (${p.wd})`;
+}
+
+export function fmtShort(ts) {
+  if (!ts) return '';
+  const p = parts(ts);
+  const now = parts(Date.now());
+  if (p.y === now.y && p.m === now.m && p.d === now.d) return `${p.h}:${p.min}`;
+  return `${p.m}-${p.d} ${p.h}:${p.min}`;
+}
+
+export function fileStamp(ts) {
+  const p = parts(ts || Date.now());
+  return `${p.y}${p.m}${p.d}-${p.h}${p.min}`;
+}
+
+/* ---------------------------------------------------------------- 마크다운 내보내기 */
+
+export function safeFileName(name) {
+  return String(name || 'AI단톡방').replace(/[\\\/:*?"<>|\r\n\t]/g, '_').replace(/\s+/g, ' ').trim().slice(0, 60) || 'AI단톡방';
+}
+
+function participantsLabel(room) {
+  const on = AI_ORDER.filter((id) => room.participants && room.participants[id] !== false);
+  const list = on.length ? on : AI_ORDER;
+  return list.map((id) => `${AI_INFO[id].name}(${AI_INFO[id].roleName})`).join(', ');
+}
+
+export function buildTranscriptMd(room, messages) {
+  const out = [];
+  out.push(`# ${room.name}`);
+  out.push('');
+  out.push(`- 내보낸 시각: ${fmtDateTime(Date.now())} (KST)`);
+  if (room.topic && room.topic.trim()) out.push(`- 주제·지시: ${room.topic.trim().replace(/\r?\n+/g, ' / ')}`);
+  out.push(`- 참여 AI: ${participantsLabel(room)}`);
+  out.push('');
+  out.push('## 대화');
+  for (const m of messages || []) {
+    if (!m || m.role === 'note') continue;
+    const t = fmtDateTime(m.ts);
+    if (m.role === 'user') {
+      out.push('', `### 사용자 · ${t}`, '', String(m.text || '').trim());
+    } else if (m.role === 'ai') {
+      out.push('', `### ${AI_INFO[m.ai]?.name || m.ai || 'AI'} · ${t}`, '', String(m.text || '').trim());
+    } else if (m.role === 'summary') {
+      out.push('', `### 핵심 요약 (${AI_INFO[m.ai]?.name || m.ai || 'AI'}) · ${t}`, '', String(m.text || '').trim());
+    }
+  }
+  out.push('');
+  return out.join('\n');
+}
+
+export function latestSummary(messages) {
+  const list = (messages || []).filter((m) => m && m.role === 'summary');
+  return list.length ? list[list.length - 1] : null;
+}
+
+export function buildSummaryMd(room, summaryMsg) {
+  const out = [];
+  out.push(`# ${room.name} — 핵심 요약`);
+  out.push('');
+  out.push(`- 내보낸 시각: ${fmtDateTime(Date.now())} (KST)`);
+  if (room.topic && room.topic.trim()) out.push(`- 주제·지시: ${room.topic.trim().replace(/\r?\n+/g, ' / ')}`);
+  out.push(`- 참여 AI: ${participantsLabel(room)}`);
+  if (summaryMsg) {
+    out.push(`- 요약: ${AI_INFO[summaryMsg.ai]?.name || summaryMsg.ai || 'AI'} · ${fmtDateTime(summaryMsg.ts)}`);
+    out.push('');
+    out.push(String(summaryMsg.text || '').trim());
+  }
+  out.push('');
+  return out.join('\n');
+}
+
+/* ---------------------------------------------------------------- 안전한 마크다운 렌더 */
+
+export function escapeHtml(s) {
+  return String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+  }[c]));
+}
+
+function inlineMd(escaped) {
+  const codes = [];
+  let out = escaped.replace(/`([^`\n]+)`/g, (_m, c) => {
+    codes.push(c);
+    return '\u0000' + (codes.length - 1) + '\u0000';
+  });
+  out = out.replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>');
+  out = out.replace(/\u0000(\d+)\u0000/g, (_m, i) => '<code>' + codes[Number(i)] + '</code>');
+  return out;
+}
+
+export function renderMarkdown(src) {
+  const lines = String(src == null ? '' : src).replace(/\r\n?/g, '\n').split('\n');
+  let html = '';
+  let i = 0;
+  let listType = null;
+  let para = [];
+
+  const flushPara = () => {
+    if (para.length) {
+      html += '<p>' + para.map(inlineMd).join('<br>') + '</p>';
+      para = [];
+    }
+  };
+  const closeList = () => {
+    if (listType) {
+      html += '</' + listType + '>';
+      listType = null;
+    }
+  };
+
+  while (i < lines.length) {
+    const line = lines[i];
+
+    if (/^```/.test(line)) {
+      flushPara();
+      closeList();
+      const buf = [];
+      i++;
+      while (i < lines.length && !/^```/.test(lines[i])) { buf.push(lines[i]); i++; }
+      if (i < lines.length) i++;
+      html += '<pre><code>' + escapeHtml(buf.join('\n')) + '</code></pre>';
+      continue;
+    }
+
+    const h = line.match(/^\s*(#{1,4})\s+(.*)$/);
+    if (h) {
+      flushPara();
+      closeList();
+      html += '<h4 class="mdh">' + inlineMd(escapeHtml(h[2])) + '</h4>';
+      i++;
+      continue;
+    }
+
+    if (/^\s*$/.test(line)) {
+      flushPara();
+      closeList();
+      i++;
+      continue;
+    }
+
+    const ul = line.match(/^\s*[-*•]\s+(.*)$/);
+    if (ul) {
+      flushPara();
+      if (listType !== 'ul') { closeList(); html += '<ul>'; listType = 'ul'; }
+      html += '<li>' + inlineMd(escapeHtml(ul[1])) + '</li>';
+      i++;
+      continue;
+    }
+
+    const ol = line.match(/^\s*(\d+)[.)]\s+(.*)$/);
+    if (ol) {
+      flushPara();
+      if (listType !== 'ol') { closeList(); html += '<ol>'; listType = 'ol'; }
+      html += '<li>' + inlineMd(escapeHtml(ol[2])) + '</li>';
+      i++;
+      continue;
+    }
+
+    const bq = line.match(/^\s*>\s?(.*)$/);
+    if (bq) {
+      flushPara();
+      closeList();
+      html += '<blockquote>' + inlineMd(escapeHtml(bq[1])) + '</blockquote>';
+      i++;
+      continue;
+    }
+
+    para.push(escapeHtml(line));
+    i++;
+  }
+  flushPara();
+  closeList();
+  return html;
+}
+
+/* ---------------------------------------------------------------- 다운로드 */
+
+export function downloadText(filename, text) {
+  const blob = new Blob([text], { type: 'text/markdown;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  a.style.display = 'none';
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 5000);
+}
