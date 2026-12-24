@@ -60,6 +60,7 @@ export function buildSystemPrompt(room, target, globalPrompt) {
     '- 한국어로, 단톡방 대화처럼 자연스럽고 군더더기 없이 답한다. 보통 3~8문장, 필요할 때만 길게 쓴다.',
     '- 앞선 발언을 읽고 이어받거나 반박하거나 보완한다. 다른 AI의 이름을 불러도 좋다.',
     '- 자신의 이름을 머리말로 달지 않는다. 인사말과 서론은 짧게.',
+    `- 반드시 본인(${me.name}) 몫의 답변만 말하며, 다른 AI([제미나이]·[HASA]·[엑사원] 등)의 대사까지 대신 작성하는 1인 2역을 절대 하지 않는다. 말머리에 [${me.name}] 같은 이름 태그도 붙이지 않는다.`,
     '- 마크다운(목록, **굵게**, `코드`)을 간단히 써도 된다.'
   ].join('\n');
   return combineSystemPrompt({ globalPrompt, roomPrompt: room && room.topic, base });
