@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="ko">
+<html lang="ko" data-theme="dark">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
@@ -11,8 +11,10 @@
 <link rel="apple-touch-icon" href="./icons/icon-192.png">
 <link rel="stylesheet" href="./css/style.css">
 <script>
-  /* 글자 배율을 첫 그리기 전에 반영한다 */
+  /* 테마(라이트/다크)와 글자 배율을 첫 그리기 전에 반영한다 — 깜빡임 방지. 기본은 다크 */
   try {
+    var savedTheme = localStorage.getItem('airoom.theme');
+    document.documentElement.setAttribute('data-theme', savedTheme === 'light' ? 'light' : 'dark');
     var s = JSON.parse(localStorage.getItem('airoom.settings.v1') || '{}');
     var sc = Number(s && s.fontScale);
     if (sc === 110 || sc === 120 || sc === 130) document.documentElement.style.setProperty('--scale', String(sc / 100));
@@ -46,6 +48,15 @@
         <button type="button" class="fs-btn" data-scale="120">120</button>
         <button type="button" class="fs-btn" data-scale="130">130</button>
       </div>
+      <button type="button" class="icon-btn theme-btn" id="themeToggle" aria-label="라이트 모드로 전환" title="라이트 모드" aria-pressed="false">
+        <svg class="ico-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+          <circle cx="12" cy="12" r="3.4" fill="currentColor" stroke="none"/>
+          <path d="M12 2.8v2.6M12 18.6v2.6M2.8 12h2.6M18.6 12h2.6M5.5 5.5l1.85 1.85M16.65 16.65l1.85 1.85M18.5 5.5l-1.85 1.85M7.35 16.65L5.5 18.5"/>
+        </svg>
+        <svg class="ico-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+          <path d="M20.5 14.2A8.2 8.2 0 0 1 9.8 3.5a8.5 8.5 0 1 0 10.7 10.7z"/>
+        </svg>
+      </button>
       <button type="button" class="icon-btn" id="btnRefreshApp" aria-label="앱 새로고침" title="새로고침">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
           <path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/>

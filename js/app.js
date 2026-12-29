@@ -53,6 +53,7 @@ const $$ = (sel, root) => Array.from((root || document).querySelectorAll(sel));
 
 function init() {
   ensureRooms();
+  applyTheme(currentTheme(), false);
   applyFontScale(state.settings.fontScale, false);
   bindEvents();
   renderAll(true);
@@ -168,6 +169,35 @@ function applyFontScale(scale, persist) {
     b.setAttribute('aria-pressed', on ? 'true' : 'false');
   });
   if (persist !== false) saveSettings(state.settings);
+}
+
+/* ---------------------------------------------------------------- 테마 (다크 ↔ 라이트) */
+
+const THEME_KEY = 'airoom.theme';
+
+function currentTheme() {
+  return document.documentElement.getAttribute('data-theme') === 'light' ? 'light' : 'dark';
+}
+
+function applyTheme(theme, persist) {
+  const t = theme === 'light' ? 'light' : 'dark';
+  const isLight = t === 'light';
+  document.documentElement.setAttribute('data-theme', t);
+  const btn = $('#themeToggle');
+  if (btn) {
+    btn.setAttribute('aria-label', isLight ? '다크 모드로 전환' : '라이트 모드로 전환');
+    btn.setAttribute('title', isLight ? '다크 모드' : '라이트 모드');
+    btn.setAttribute('aria-pressed', isLight ? 'true' : 'false');
+  }
+  const meta = document.querySelector('meta[name="theme-color"]');
+  if (meta) meta.setAttribute('content', isLight ? '#eef1f6' : '#070b14');
+  if (persist !== false) {
+    try { localStorage.setItem(THEME_KEY, t); } catch (_) {}
+  }
+}
+
+function toggleTheme() {
+  applyTheme(currentTheme() === 'light' ? 'dark' : 'light', true);
 }
 
 /* ---------------------------------------------------------------- 렌더 */
@@ -1229,6 +1259,7 @@ function bindEvents() {
   });
 
   // 상단 버튼
+  $('#themeToggle').addEventListener('click', toggleTheme);
   $('#settingsBtn').addEventListener('click', openSettings);
   $('#btnRefreshApp').addEventListener('click', refreshApp);
   $('#roomSelectBtn').addEventListener('click', () => { state.editingRoomId = null; state.confirmRoomId = null; renderRoomListModal(); openModal('roomsModal'); });

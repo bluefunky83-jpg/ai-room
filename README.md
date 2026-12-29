@@ -26,6 +26,8 @@ GitHub Pages 주소: <https://bluefunky83-jpg.github.io/ai-room/>
 
 10. **1인 2역 방지 필터** — AI 응답이 다른 AI 이름표로 새 줄을 시작하며 대신 말하는 부분(`[HASA]`·`[엑사원]`·`[제미나이]` 등, 대소문자·`[하사]`·`[제미]` 별칭 포함, `---` 구분선이나 `###` 제목 뒤도 포함)이 나오면 그 지점부터 뒤를 자동으로 잘라 냅니다. 맨 앞에 붙은 화자 이름표(본인 것 포함)는 떼어 내고, 문장 속 호칭(`제미나이가 말한 것처럼`, `**[HASA]**나 …`)은 건드리지 않습니다. 이미 저장된 예전 대화에 남은 대역도 API로 다시 보낼 때(`buildHistory` · `buildSummaryInput`) 걷어 내고 넘기며, 원본 기록(localStorage·`AI_ROOM_DATA` 시트)은 그대로 둡니다. 코드는 `js/store.js`의 `stripImpersonation()`.
 
+11. **라이트/다크 모드 토글 (상단 헤더, 새로고침 왼쪽)** — 해/달 단색 SVG 버튼 한 번으로 어두운 화면과 밝은 화면을 바꿉니다. PC 모니터에서 어두운 화면이 눈에 부담될 때 씁니다. 선택은 이 브라우저 `localStorage`(`airoom.theme` = `dark` | `light`, 기본 `dark`)에 저장되고, `index.html` 머리 스크립트가 첫 그리기 전에 `<html data-theme="...">`를 적용해 깜빡임이 없습니다. 라이트 모드에서는 배경·패널·사이드바·입력창·AI 말풍선(제미나이 파랑 · HASA 초록 · 엑사원 호박)·요약 카드·모달·코드 블록·첨부 칩까지 모두 밝은 팔레트 변수로 바뀌고, AI 강조색은 흰 바탕에서 읽히도록 더 짙게 조정됩니다.
+
 ### 시스템 프롬프트 결합 순서
 
 AI(제미나이 · HASA · 엑사원) 호출과 `핵심 요약` 모두 아래 순서로 한 시스템 프롬프트에 이어 붙입니다(있는 항목만).
@@ -45,11 +47,11 @@ AI(제미나이 · HASA · 엑사원) 호출과 `핵심 요약` 모두 아래 �
 
 | 경로 | 설명 |
 | --- | --- |
-| `index.html`, `css/style.css` | 화면(다크 모드 · 1px 칼각 · 단색 SVG · 글자 배율 100/110/120/130%) |
+| `index.html`, `css/style.css` | 화면(다크 기본 + 라이트 모드 토글 · 1px 칼각 · 단색 SVG · 글자 배율 100/110/120/130%) |
 | `js/store.js` | localStorage 저장, 1인 2역 방지 필터(`stripImpersonation`), 시간/마크다운 내보내기, 안전한 마크다운 렌더 |
 | `js/api.js` | Gemini 직통 호출, Apps Script 프록시 호출, 동기화, 드라이브 저장 |
 | `js/app.js` | 방 관리 · 3인방 릴레이 · 요약 · 내보내기 UI |
-| `manifest.json`, `sw.js`, `icons/` | PWA(홈 화면에 추가, 정적 자산 Network-First + 오프라인 앱 셸 캐시, `ai-room-v1.2.4`) |
+| `manifest.json`, `sw.js`, `icons/` | PWA(홈 화면에 추가, 정적 자산 Network-First + 오프라인 앱 셸 캐시, `ai-room-v1.2.5`) |
 | `backend/Code.gs` | Google Apps Script 백엔드 (키 없음 · 요청마다 키를 받거나 Script Properties 사용) |
 
 ## 보안
