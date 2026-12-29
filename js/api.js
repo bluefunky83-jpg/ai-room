@@ -1,6 +1,6 @@
 /* AI 단톡방 — AI 호출(직통 · Apps Script 프록시) · 동기화 · 드라이브 저장 */
 
-import { AI_INFO, AI_ORDER, GEMINI_MODELS, splitPartNote } from './store.js';
+import { AI_INFO, AI_ORDER, GEMINI_MODELS, splitPartNote, stripImpersonation } from './store.js';
 
 export class AiError extends Error {
   constructor(code, message, status) {
@@ -60,7 +60,7 @@ export function buildSystemPrompt(room, target, globalPrompt) {
     '- 한국어로, 단톡방 대화처럼 자연스럽고 군더더기 없이 답한다. 보통 3~8문장, 필요할 때만 길게 쓴다.',
     '- 앞선 발언을 읽고 이어받거나 반박하거나 보완한다. 다른 AI의 이름을 불러도 좋다.',
     '- 자신의 이름을 머리말로 달지 않는다. 인사말과 서론은 짧게.',
-    `- 반드시 본인(${me.name}) 몫의 답변만 말하며, 다른 AI([제미나이]·[HASA]·[엑사원] 등)의 대사까지 대신 작성하는 1인 2역을 절대 하지 않는다. 말머리에 [${me.name}] 같은 이름 태그도 붙이지 않는다.`,
+    `- 반드시 본인(${me.name}) 몫의 답변만 말하며, 다른 AI([제미나이]·[HASA]·[엑사원] 등)의 대사까지 대신 작성하는 1인 2역을 절대 하지 않는다. 다른 AI가 빈 응답·오류로 말하지 못했더라도 그 AI 이름표를 달고 대신 쓰지 않는다. 말머리에 [${me.name}] 같은 이름 태그도 붙이지 않는다.`,
     '- 마크다운(목록, **굵게**, `코드`)을 간단히 써도 된다.'
   ].join('\n');
   return combineSystemPrompt({ globalPrompt, roomPrompt: room && room.topic, base });
@@ -112,8 +112,11 @@ export function buildHistory(room, messages) {
         }
       }
       src.push({ role: 'user', content: content.trim(), hasFile, splitGroup });
-    } else if (m.role === 'ai') src.push({ role: 'assistant', content: `[${AI_INFO[m.ai]?.name || m.ai}] ${String(m.text || '').trim()}` });
-    else if (m.role === 'summary') src.push({ role: 'assistant', content: `[핵심 요약] ${String(m.text || '').trim()}` });
+    } else if (m.role === 'ai') {
+      // 예전 응답에 남은 다른 AI 이름표 대역([HASA] …)은 다시 모델에 먹이지 않도록 걷어 내고 넘긴다
+      const text = stripImpersonation(m.text, m.ai);
+      if (text) src.push({ role: 'assistant', content: `[${AI_INFO[m.ai]?.name || m.ai}] ${text}` });
+    } else if (m.role === 'summary') src.push({ role: 'assistant', content: `[핵심 요약] ${String(m.text || '').trim()}` });
   }
   if (!src.length) return [];
 
@@ -176,7 +179,10 @@ export function buildSummaryInput(messages) {
         if (m.file.syncCut) bits.push('동기화된 일부');
         attachments.push(`[첨부 파일: ${bits.join(' · ')}]\n${m.file.text}`);
       }
-    } else if (m.role === 'ai') lines.push(`[${AI_INFO[m.ai]?.name || m.ai}] ${String(m.text || '').trim()}`);
+    } else if (m.role === 'ai') {
+      const text = stripImpersonation(m.text, m.ai);
+      if (text) lines.push(`[${AI_INFO[m.ai]?.name || m.ai}] ${text}`);
+    }
   }
   let text = lines.join('\n\n');
   if (text.length > 16000) text = '…(앞부분 생략)…\n\n' + text.slice(text.length - 16000);

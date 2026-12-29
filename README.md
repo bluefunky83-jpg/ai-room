@@ -24,6 +24,8 @@ GitHub Pages 주소: <https://bluefunky83-jpg.github.io/ai-room/>
 9. **새로고침 (상단 헤더 오른쪽, 설정 톱니 왼쪽 버튼)** — PWA로 열어 둔 화면도 최신 버전을 바로 받습니다. 누르면 서비스 워커 업데이트를 시도하고 `ai-room-*` 정적 캐시만 지운 뒤 페이지를 다시 로드합니다. `localStorage`(API 키·공통 지침·방·대화)는 지우지 않습니다.
    - 서비스 워커(`sw.js`)는 정적 파일을 **Network-First**로 받습니다: 온라인이면 앱을 열기만 해도 최신 HTML·CSS·JS가 잡히고(캐시도 갱신), 오프라인일 때만 캐시로 엽니다. 새 버전은 `skipWaiting()` + `clients.claim()`으로 대기 없이 바로 활성화됩니다.
 
+10. **1인 2역 방지 필터** — AI 응답이 다른 AI 이름표로 새 줄을 시작하며 대신 말하는 부분(`[HASA]`·`[엑사원]`·`[제미나이]` 등, 대소문자·`[하사]`·`[제미]` 별칭 포함, `---` 구분선이나 `###` 제목 뒤도 포함)이 나오면 그 지점부터 뒤를 자동으로 잘라 냅니다. 맨 앞에 붙은 화자 이름표(본인 것 포함)는 떼어 내고, 문장 속 호칭(`제미나이가 말한 것처럼`, `**[HASA]**나 …`)은 건드리지 않습니다. 이미 저장된 예전 대화에 남은 대역도 API로 다시 보낼 때(`buildHistory` · `buildSummaryInput`) 걷어 내고 넘기며, 원본 기록(localStorage·`AI_ROOM_DATA` 시트)은 그대로 둡니다. 코드는 `js/store.js`의 `stripImpersonation()`.
+
 ### 시스템 프롬프트 결합 순서
 
 AI(제미나이 · HASA · 엑사원) 호출과 `핵심 요약` 모두 아래 순서로 한 시스템 프롬프트에 이어 붙입니다(있는 항목만).
@@ -44,10 +46,10 @@ AI(제미나이 · HASA · 엑사원) 호출과 `핵심 요약` 모두 아래 �
 | 경로 | 설명 |
 | --- | --- |
 | `index.html`, `css/style.css` | 화면(다크 모드 · 1px 칼각 · 단색 SVG · 글자 배율 100/110/120/130%) |
-| `js/store.js` | localStorage 저장, 시간/마크다운 내보내기, 안전한 마크다운 렌더 |
+| `js/store.js` | localStorage 저장, 1인 2역 방지 필터(`stripImpersonation`), 시간/마크다운 내보내기, 안전한 마크다운 렌더 |
 | `js/api.js` | Gemini 직통 호출, Apps Script 프록시 호출, 동기화, 드라이브 저장 |
 | `js/app.js` | 방 관리 · 3인방 릴레이 · 요약 · 내보내기 UI |
-| `manifest.json`, `sw.js`, `icons/` | PWA(홈 화면에 추가, 정적 자산 Network-First + 오프라인 앱 셸 캐시, `ai-room-v1.2.3`) |
+| `manifest.json`, `sw.js`, `icons/` | PWA(홈 화면에 추가, 정적 자산 Network-First + 오프라인 앱 셸 캐시, `ai-room-v1.2.4`) |
 | `backend/Code.gs` | Google Apps Script 백엔드 (키 없음 · 요청마다 키를 받거나 Script Properties 사용) |
 
 ## 보안

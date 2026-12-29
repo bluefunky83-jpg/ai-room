@@ -48,6 +48,96 @@ export const HASA_MODELS = [
 
 export const EXAONE_MODELS = [{ id: 'k-exaone', label: 'k-exaone' }];
 
+/* ---------------------------------------------------------------- 1인 2역(다른 AI 이름표) 방지 필터 */
+
+/** 화자 머리말로 쓰이는 AI 이름·별칭(영문 대소문자 무시) */
+const SPEAKER_ALIASES = {
+  gemini: ['제미나이', '제미', 'gemini'],
+  hasa: ['hasa', '하사'],
+  exaone: ['엑사원', 'exaone', 'k-exaone']
+};
+
+function escapeRegExp(s) {
+  return String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+const SPEAKER_ALIAS_LIST = [];
+for (const id of Object.keys(SPEAKER_ALIASES)) {
+  for (const alias of SPEAKER_ALIASES[id]) SPEAKER_ALIAS_LIST.push({ alias: alias.toLowerCase(), id });
+}
+SPEAKER_ALIAS_LIST.sort((a, b) => b.alias.length - a.alias.length);
+const SPEAKER_ALIAS_ALT = SPEAKER_ALIAS_LIST.map((x) => escapeRegExp(x.alias)).join('|');
+
+/* 화자 머리말: `[HASA]` `[hasa]` `[엑사원]` `**[제미나이]**` `[HASA · 다각적 검토]` …
+   닫는 괄호(와 굵게 표시) 뒤에 공백·줄끝이 와야 머리말로 본다.
+   `**[HASA]**나`, `[제미나이]님은`처럼 조사가 바로 붙으면 문장 속 호칭이므로 건드리지 않는다. */
+const SPEAKER_TAG_SRC =
+  `(?:\\*\\*|__)?[ \\t]*\\[[ \\t]*(${SPEAKER_ALIAS_ALT})[ \\t]*(?:[·/:\\-—][^\\]\\n]{0,24})?\\][ \\t]*(?:\\*\\*|__)?(?=[ \\t]*(?:[:\\-—]|\\s|$))`;
+
+/* 이름표 뒤에 붙는 콜론·공백까지 함께 걷어 낸다 */
+const SPEAKER_HEADER_TAIL = `[ \\t]*(?:[:\\-—][ \\t]*)?`;
+
+const LEADING_SPEAKER_TAG_RE = new RegExp(`^[ \\t]*${SPEAKER_TAG_SRC}${SPEAKER_HEADER_TAIL}`, 'i');
+
+/* 줄 머리 화자 머리말 — 앞에 `---` 같은 구분선이 있어도 함께 잡는다(빈 줄 허용) */
+const LINE_SPEAKER_TAG_RE = new RegExp(
+  `(?:^|\\n)[ \\t]*(?:(?:[-*_][ \\t]*){3,}\\n(?:[ \\t]*\\n)*[ \\t]*)?(?:#{1,4}[ \\t]*)?${SPEAKER_TAG_SRC}${SPEAKER_HEADER_TAIL}`,
+  'gi'
+);
+
+function speakerOwner(alias) {
+  const key = String(alias || '').trim().toLowerCase();
+  const hit = SPEAKER_ALIAS_LIST.find((x) => x.alias === key);
+  return hit ? hit.id : '';
+}
+
+/**
+ * AI 응답에서 1인 2역(다른 AI 이름표를 달고 대신 말하는 부분)을 걷어낸다.
+ * - 맨 앞에 붙은 화자 이름표(본인 이름표 중복 포함)는 떼어 낸다.
+ * - 줄 머리(또는 `---` 구분선 뒤)에 다른 AI 이름표가 나오면 그 지점부터 뒤를 잘라 버린다.
+ * - 같은 AI 이름표가 줄 머리에 또 나오면 이름표만 지우고 내용은 이어 붙인다.
+ * - 문장 속 호칭(`제미나이가 말한 것처럼`, `**[HASA]**나 …`)은 그대로 둔다.
+ */
+export function stripImpersonation(text, aiId) {
+  let s = String(text == null ? '' : text).replace(/\r\n?/g, '\n');
+  if (!s.trim()) return '';
+  const self = AI_INFO[aiId] ? aiId : '';
+
+  // 1) 맨 앞 화자 이름표 제거
+  const lead = s.match(LEADING_SPEAKER_TAG_RE);
+  if (lead) {
+    s = s.slice(lead[0].length).replace(/^[ \t]+/, '').replace(/^\n+/, '');
+    if (!s.trim()) return '';
+  }
+
+  // 2) 줄 머리 화자 머리말 처리
+  let out = '';
+  let last = 0;
+  let cut = false;
+  LINE_SPEAKER_TAG_RE.lastIndex = 0;
+  let m;
+  while ((m = LINE_SPEAKER_TAG_RE.exec(s))) {
+    const owner = speakerOwner(m[1]);
+    if (self && owner && owner !== self) {
+      out += s.slice(last, m.index);
+      cut = true;
+      break;
+    }
+    if (owner && self && owner === self) {
+      out += s.slice(last, m.index);
+      out += m[0].startsWith('\n') ? '\n' : '';
+      last = m.index + m[0].length;
+    }
+  }
+  if (!cut) out += s.slice(last);
+
+  // 3) 잘라 낸 자리에 남은 구분선·공백 정리
+  return out
+    .replace(/\s+$/, '')
+    .replace(/(?:\n+[ \t]*(?:[-*_][ \t]*){3,}[ \t]*)+\s*$/, '')
+    .trim();
+}
+
 export const FONT_SCALES = [100, 110, 120, 130];
 
 export const QUICK_ROOM_SUGGESTIONS = ['소설 리메이크', '성장앱 검수', '자유 토론'];

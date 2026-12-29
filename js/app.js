@@ -7,7 +7,7 @@ import {
   loadGlobalPrompt, saveGlobalPrompt,
   ATTACH_MAX_CHARS, DEFAULT_ATTACH_PROMPT, fmtChars, toSyncMessage, unwireMessage, splitAttachmentText,
   uid, newRoom, fmtTime, fmtDateTime, fmtDay, fmtShort, fileStamp, safeFileName,
-  buildTranscriptMd, latestSummary, buildSummaryMd, escapeHtml, renderMarkdown, downloadText
+  buildTranscriptMd, latestSummary, buildSummaryMd, escapeHtml, renderMarkdown, downloadText, stripImpersonation
 } from './store.js';
 
 import {
@@ -662,7 +662,13 @@ async function runAiTurn(room, ai, statusText, waitText) {
       signal: currentSignal()
     });
     state.pending = [];
-    addMessage(room.id, { role: 'ai', ai, text: res.text, meta: { model: res.model, ms: res.ms } });
+    // 1인 2역 방지 필터 — 다른 AI 이름표를 달고 대신 쓴 부분은 잘라 내고 저장한다
+    const cleaned = stripImpersonation(res.text, ai);
+    if (cleaned) {
+      addMessage(room.id, { role: 'ai', ai, text: cleaned, meta: { model: res.model, ms: res.ms } });
+    } else {
+      addMessage(room.id, { role: 'note', text: `${AI_INFO[ai].name} 응답이 다른 AI 이름표만 남아 있어 비웠어요.` });
+    }
     renderMessages(true);
   } catch (err) {
     state.pending = [];
